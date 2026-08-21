@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useRuns } from "../hooks/useApi";
+import { useRunFilters } from "../hooks/useRunFilters";
 import TrendChart from "./TrendChart";
 import type { DataPoint } from "./TrendChart";
 import type { RunSummary } from "../api/client";
+import RunFilterBar from "./RunFilterBar";
 import {
   formatPercent,
   formatNumber,
@@ -15,22 +17,13 @@ function formatShortDate(iso: string): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+const EMPTY_RUNS: RunSummary[] = [];
+
 export default function TrendsPage() {
   const { data: runs, isLoading } = useRuns("timestamp", "asc");
-  const [modelFilter, setModelFilter] = useState("all");
-
-  const models = useMemo(() => {
-    if (!runs) return [];
-    const unique = Array.from(new Set(runs.map((r) => r.model)));
-    unique.sort();
-    return unique;
-  }, [runs]);
-
-  const filtered = useMemo(() => {
-    if (!runs) return [];
-    if (modelFilter === "all") return runs;
-    return runs.filter((r) => r.model === modelFilter);
-  }, [runs, modelFilter]);
+  const runData = runs ?? EMPTY_RUNS;
+  const filters = useRunFilters(runData);
+  const filtered = filters.filtered;
 
   const passRateData: DataPoint[] = useMemo(
     () =>
@@ -76,26 +69,8 @@ export default function TrendsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold text-zinc-100">Trends</h1>
-        <div>
-          <label className="mr-2 text-xs font-medium text-zinc-400">
-            Model:
-          </label>
-          <select
-            value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
-            className="rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-sm text-zinc-100 focus:border-blue-500 focus:outline-none"
-          >
-            <option value="all">All Models</option>
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+      <h1 className="text-2xl font-semibold text-zinc-100">Trends</h1>
+      {runs && <RunFilterBar filters={filters} total={runData.length} />}
 
       {isLoading && (
         <div className="grid gap-4 sm:grid-cols-2">
@@ -110,7 +85,7 @@ export default function TrendsPage() {
 
       {!isLoading && filtered.length === 0 && (
         <div className="rounded-lg border border-zinc-700 bg-zinc-800 p-12 text-center text-zinc-500">
-          No runs found{modelFilter !== "all" ? ` for model "${modelFilter}"` : ""}.
+          No runs found.
         </div>
       )}
 

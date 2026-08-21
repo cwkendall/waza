@@ -73,9 +73,10 @@ test.describe("Runs Table", () => {
     await expect(page.getByRole("button", { name: /Model/ })).toBeVisible();
 
     // Check run data appears
-    await expect(page.getByText("code-explainer")).toBeVisible();
-    await expect(page.getByText("skill-checker")).toBeVisible();
-    await expect(page.getByText("doc-writer")).toBeVisible();
+    const table = page.getByRole("table");
+    await expect(table.getByText("code-explainer")).toBeVisible();
+    await expect(table.getByText("skill-checker")).toBeVisible();
+    await expect(table.getByText("doc-writer")).toBeVisible();
   });
 
   test("AI Credits column renders values and an unavailable state", async ({
@@ -84,7 +85,7 @@ test.describe("Runs Table", () => {
     await mockAllAPIs(page);
     await page.goto("/");
 
-    await expect(page.getByText("code-explainer")).toBeVisible();
+    await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
     await expect(
       page.getByRole("button", { name: "AI Credits", exact: true }),
     ).toBeVisible();
@@ -101,7 +102,7 @@ test.describe("Runs Table", () => {
     await page.goto("/");
 
     // Wait for table to render
-    await expect(page.getByText("code-explainer")).toBeVisible();
+    await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
 
     // Click the Spec header to trigger sort (asc)
     await page.getByRole("button", { name: /Spec/ }).click();

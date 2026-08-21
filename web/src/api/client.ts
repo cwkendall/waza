@@ -17,6 +17,9 @@ export interface RunSummary {
   id: string;
   spec: string;
   model: string;
+  engine?: string;
+  skills?: string[];
+  taskIds?: string[];
   judgeModel?: string;
   outcome: string;
   passCount: number;

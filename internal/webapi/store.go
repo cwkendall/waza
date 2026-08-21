@@ -118,8 +118,21 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 	tokens := 0
 	premiumRequests := 0.0
 	var perRunUsage []*models.UsageStats
+	skillSet := make(map[string]struct{})
+	if o.SkillTested != "" {
+		skillSet[o.SkillTested] = struct{}{}
+	}
+	var taskIDs []string
 	for _, t := range o.TestOutcomes {
+		if t.TestID != "" {
+			taskIDs = append(taskIDs, t.TestID)
+		}
 		for _, r := range t.Runs {
+			for _, skill := range r.SkillInvocations {
+				if skill.Name != "" {
+					skillSet[skill.Name] = struct{}{}
+				}
+			}
 			if r.SessionDigest.Usage != nil {
 				tokens += r.SessionDigest.Usage.InputTokens + r.SessionDigest.Usage.OutputTokens
 				premiumRequests += r.SessionDigest.Usage.PremiumRequests
@@ -133,6 +146,12 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 			}
 		}
 	}
+	skills := make([]string, 0, len(skillSet))
+	for skill := range skillSet {
+		skills = append(skills, skill)
+	}
+	sort.Strings(skills)
+	sort.Strings(taskIDs)
 
 	aggUsage := models.AggregateUsageStats(perRunUsage)
 
@@ -176,6 +195,9 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 		ID:              o.RunID,
 		Spec:            o.BenchName,
 		Model:           o.Setup.ModelID,
+		Engine:          o.Setup.EngineType,
+		Skills:          skills,
+		TaskIDs:         taskIDs,
 		JudgeModel:      o.Setup.JudgeModel,
 		Outcome:         outcome,
 		PassCount:       o.Digest.Succeeded,

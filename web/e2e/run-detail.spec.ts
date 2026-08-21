@@ -7,10 +7,11 @@ test.describe("Run Detail", () => {
     await page.goto("/");
 
     // Wait for the table to render
-    await expect(page.getByText("code-explainer")).toBeVisible();
+    const run = page.getByRole("table").getByText("code-explainer");
+    await expect(run).toBeVisible();
 
     // Click the first run row
-    await page.getByText("code-explainer").click();
+    await run.click();
 
     // Should navigate to hash route
     await expect(page).toHaveURL(/#\/runs\/run-001/);

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	copilot "github.com/microsoft/copilot-sdk/go/v2"
 	"github.com/microsoft/waza/internal/models"
 	"github.com/microsoft/waza/internal/statistics"
+	"github.com/microsoft/waza/internal/storage"
 )
 
 func writeOutcomeFile(t *testing.T, path string, outcome models.EvaluationOutcome) {
@@ -28,6 +30,63 @@ func writeOutcomeFile(t *testing.T, path string, outcome models.EvaluationOutcom
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatalf("write outcome file: %v", err)
+	}
+}
+
+func TestHandleRunsIncludesOptionalFilterFacets(t *testing.T) {
+	dir := t.TempDir()
+	outcome := models.EvaluationOutcome{
+		RunID:       "faceted-run",
+		SkillTested: "declared-skill",
+		BenchName:   "agent-benchmark",
+		Timestamp:   time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC),
+		Setup: models.OutcomeSetup{
+			ModelID:    "gpt-5.6-luna",
+			EngineType: "copilot-sdk",
+		},
+		Digest: models.OutcomeDigest{TotalTests: 2, Succeeded: 2},
+		TestOutcomes: []models.TestOutcome{
+			{
+				TestID: "extract-workbook",
+				Runs: []models.RunResult{{
+					SkillInvocations: []models.SkillInvocation{{Name: "observed-skill"}},
+				}},
+			},
+			{TestID: "write-test-case"},
+		},
+	}
+	writeOutcomeFile(t, filepath.Join(dir, "faceted-run.json"), outcome)
+
+	h := NewHandlers(NewFileStore(dir))
+	req := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
+	rec := httptest.NewRecorder()
+	h.HandleRuns(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var runs []RunSummary
+	if err := json.NewDecoder(rec.Body).Decode(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("expected one run, got %d", len(runs))
+	}
+	if want := []string{"declared-skill", "observed-skill"}; !slices.Equal(runs[0].Skills, want) {
+		t.Errorf("expected skills %v, got %v", want, runs[0].Skills)
+	}
+	if want := []string{"extract-workbook", "write-test-case"}; !slices.Equal(runs[0].TaskIDs, want) {
+		t.Errorf("expected task IDs %v, got %v", want, runs[0].TaskIDs)
+	}
+	if runs[0].Engine != "copilot-sdk" {
+		t.Errorf("expected engine copilot-sdk, got %q", runs[0].Engine)
+	}
+}
+
+func TestResultSummaryIncludesDeclaredSkillFacet(t *testing.T) {
+	run := resultSummaryToRunSummary(storage.ResultSummary{Skill: "declared-skill"}, "azure-blob")
+	if want := []string{"declared-skill"}; !slices.Equal(run.Skills, want) {
+		t.Errorf("expected skills %v, got %v", want, run.Skills)
 	}
 }
 
