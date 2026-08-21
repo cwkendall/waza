@@ -20,6 +20,7 @@ export interface RunSummary {
   engine?: string;
   skills?: string[];
   taskIds?: string[];
+  taskStatuses?: string[];
   judgeModel?: string;
   outcome: string;
   passCount: number;

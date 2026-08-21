@@ -18,7 +18,7 @@ The landing page shows all evaluation runs at a glance. Six KPI cards summarize 
 <ZoomImage src="../../images/explore/runs-overview.png" alt="Eval Runs overview showing KPI cards and sortable runs table" />
 
 - **KPI cards** — Total Runs, Total Tasks, Pass Rate, Avg Tokens, Avg AI Credits, and Avg Duration update in real time as results load. Avg AI Credits averages only runs with complete reported totals, excluding unavailable runs from its denominator
-- **Composable filters** — select one or more skills, evals, tasks, engines, models, or outcomes and constrain results with preset or custom date ranges
+- **Composable filters** — select one or more skills, evals, tasks, task statuses, engines, models, or outcomes and constrain results with preset or minute-precise custom ranges
 - **Filtered KPIs** — KPI cards recalculate for the active filters
 - **Sortable columns** — click any column header (Spec, Model, Tasks, Tokens, AI Credits, Duration, When) to sort ascending or descending
 - **AI Credits** — authoritative final usage from the SDK's `session.usage.getMetrics` (nano-AI units ÷ 1e9), with shutdown metrics as fallback. Totals include task, trigger, and prompt-grader sessions this waza run started, counting resumed sessions once; they do not include account usage outside waza. If any contributing session lacks credits, the total shows `—`, not a partial subtotal or estimate. Display preserves up to nine fractional digits
@@ -154,7 +154,7 @@ The Trends page charts your evaluation metrics over time. Four line charts show 
 - **Tokens per Run** — monitor token consumption trends to catch runaway prompts
 - **AI Credits per Run** — track the final AI Credit usage the SDK reports; unavailable runs are not plotted as zero. A visible count identifies excluded runs in the selected model range. If none report credits, the chart displays an explicit unavailable message
 - **Duration per Run** — spot performance regressions in execution time
-- **Shared filters** — use the same multi-select skill, eval, task, engine, model, outcome, and date filters as the Eval Runs view
+- **Shared filters** — use the same multi-select skill, eval, task, task status, engine, model, outcome, and date filters as the Eval Runs view
 
 ## Live Monitoring
 

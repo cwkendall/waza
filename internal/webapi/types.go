@@ -15,6 +15,7 @@ type RunSummary struct {
 	Engine          string   `json:"engine,omitempty"`
 	Skills          []string `json:"skills,omitempty"`
 	TaskIDs         []string `json:"taskIds,omitempty"`
+	TaskStatuses    []string `json:"taskStatuses,omitempty"`
 	JudgeModel      string   `json:"judgeModel,omitempty"`
 	Outcome         string   `json:"outcome"`
 	PassCount       int      `json:"passCount"`

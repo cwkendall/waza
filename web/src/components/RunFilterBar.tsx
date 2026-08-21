@@ -114,7 +114,8 @@ function DateMenu({ filters }: { filters: RunFilters }) {
               From
               <input
                 aria-label="From"
-                type="date"
+                type="datetime-local"
+                step="60"
                 value={filters.from}
                 onChange={(event) => filters.setFrom(event.target.value)}
                 className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200 focus:border-blue-500 focus:outline-none"
@@ -124,7 +125,8 @@ function DateMenu({ filters }: { filters: RunFilters }) {
               To
               <input
                 aria-label="To"
-                type="date"
+                type="datetime-local"
+                step="60"
                 value={filters.to}
                 onChange={(event) => filters.setTo(event.target.value)}
                 className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200 focus:border-blue-500 focus:outline-none"
@@ -150,6 +152,7 @@ export default function RunFilterBar({
         <FacetMenu facet="skills" label="Skill" filters={filters} />
         <FacetMenu facet="specs" label="Eval" filters={filters} />
         <FacetMenu facet="tasks" label="Task" filters={filters} />
+        <FacetMenu facet="taskStatuses" label="Task status" filters={filters} />
         <FacetMenu facet="engines" label="Engine" filters={filters} />
         <FacetMenu facet="models" label="Model" filters={filters} />
         <FacetMenu facet="outcomes" label="Outcome" filters={filters} />

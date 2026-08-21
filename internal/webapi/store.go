@@ -123,9 +123,13 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 		skillSet[o.SkillTested] = struct{}{}
 	}
 	var taskIDs []string
+	taskStatusSet := make(map[string]struct{})
 	for _, t := range o.TestOutcomes {
 		if t.TestID != "" {
 			taskIDs = append(taskIDs, t.TestID)
+		}
+		if t.Status != "" {
+			taskStatusSet[string(t.Status)] = struct{}{}
 		}
 		for _, r := range t.Runs {
 			for _, skill := range r.SkillInvocations {
@@ -150,8 +154,13 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 	for skill := range skillSet {
 		skills = append(skills, skill)
 	}
+	taskStatuses := make([]string, 0, len(taskStatusSet))
+	for status := range taskStatusSet {
+		taskStatuses = append(taskStatuses, status)
+	}
 	sort.Strings(skills)
 	sort.Strings(taskIDs)
+	sort.Strings(taskStatuses)
 
 	aggUsage := models.AggregateUsageStats(perRunUsage)
 
@@ -198,6 +207,7 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 		Engine:          o.Setup.EngineType,
 		Skills:          skills,
 		TaskIDs:         taskIDs,
+		TaskStatuses:    taskStatuses,
 		JudgeModel:      o.Setup.JudgeModel,
 		Outcome:         outcome,
 		PassCount:       o.Digest.Succeeded,

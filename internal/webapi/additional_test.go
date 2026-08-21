@@ -340,6 +340,9 @@ func TestOutcomeToDetailMapsStatsTranscriptAndDigest(t *testing.T) {
 	if detail.Outcome != "failed" {
 		t.Errorf("expected failed outcome, got %q", detail.Outcome)
 	}
+	if !slices.Equal(detail.TaskStatuses, []string{"failed", "passed"}) {
+		t.Errorf("expected sorted task statuses, got %v", detail.TaskStatuses)
+	}
 	if len(detail.Tasks) != 2 {
 		t.Fatalf("expected 2 tasks, got %d", len(detail.Tasks))
 	}
