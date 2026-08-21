@@ -9,3 +9,12 @@ body {
     ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     Roboto, "Helvetica Neue", Arial, sans-serif;
 }
+
+@supports (position-area: bottom) {
+  .run-filter-popover {
+    inset: auto;
+    margin: 0.25rem 0 0;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}

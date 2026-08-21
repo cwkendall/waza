@@ -2,19 +2,34 @@ import { test, expect } from "@playwright/test";
 import { mockAllAPIs } from "./helpers/api-mock";
 
 test.describe("Run filters", () => {
+  test("closes a filter when another opens or the user clicks away", async ({ page }) => {
+    await mockAllAPIs(page);
+    await page.goto("/");
+
+    await page.getByLabel("Filter by Skill").click();
+    await expect(page.getByRole("checkbox", { name: "code-explainer" })).toBeVisible();
+
+    await page.getByLabel("Filter by Model").click();
+    await expect(page.getByRole("checkbox", { name: "code-explainer" })).not.toBeVisible();
+    await expect(page.getByRole("checkbox", { name: "gpt-4o" })).toBeVisible();
+
+    await page.getByRole("heading", { name: "Eval Runs" }).click();
+    await expect(page.getByRole("checkbox", { name: "gpt-4o" })).not.toBeVisible();
+  });
+
   test("composes optional multi-value facets and updates KPIs", async ({ page }) => {
     await mockAllAPIs(page);
     await page.goto("/");
 
     await expect(page.getByText("3 of 3 runs")).toBeVisible();
 
-    await page.locator("summary").filter({ hasText: /^Skill/ }).click();
+    await page.getByLabel("Filter by Skill").click();
     await page.getByRole("checkbox", { name: "code-explainer" }).check();
     await page.getByRole("checkbox", { name: "skill-checker" }).check();
     await expect(page.locator("tbody tr")).toHaveCount(2);
     await expect(page.getByText("2 of 3 runs")).toBeVisible();
 
-    await page.locator("summary").filter({ hasText: /^Model/ }).click();
+    await page.getByLabel("Filter by Model").click();
     await page.getByRole("checkbox", { name: "gpt-4o" }).check();
     await expect(page.locator("tbody tr")).toHaveCount(1);
     await expect(page.getByText("1 of 3 runs")).toBeVisible();
@@ -34,11 +49,12 @@ test.describe("Run filters", () => {
     await mockAllAPIs(page);
     await page.goto("/#/trends");
 
-    await page.locator("summary").filter({ hasText: /^Engine/ }).click();
+    await page.getByLabel("Filter by Engine").click();
     await page.getByRole("checkbox", { name: "copilot-cli" }).check();
     await expect(page.getByText("1 of 3 runs")).toBeVisible();
 
-    await page.getByLabel("Period").selectOption("custom");
+    await page.getByLabel("Filter by Date").click();
+    await page.getByRole("radio", { name: "Custom range" }).check();
     await page.getByLabel("From").fill("2099-01-01");
     await expect(page.getByText("0 of 3 runs")).toBeVisible();
     await expect(page.getByText("No runs found.")).toBeVisible();

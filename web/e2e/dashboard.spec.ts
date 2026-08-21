@@ -70,7 +70,7 @@ test.describe("Runs Table", () => {
 
     // Check table headers
     await expect(page.getByRole("button", { name: /Spec/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Model/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Model", exact: true })).toBeVisible();
 
     // Check run data appears
     const table = page.getByRole("table");
