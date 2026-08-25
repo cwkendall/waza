@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { RunSummary } from "../api/client";
 
-export type FacetKey = "skills" | "specs" | "tasks" | "taskStatuses" | "engines" | "models" | "outcomes";
+export type FacetKey = "skills" | "specs" | "tasks" | "taskStatuses" | "engines" | "models";
 export type Period = "all" | "7d" | "30d" | "90d" | "custom";
 
 type Selections = Record<FacetKey, string[]>;
@@ -13,7 +13,6 @@ const emptySelections = (): Selections => ({
   taskStatuses: [],
   engines: [],
   models: [],
-  outcomes: [],
 });
 
 function unique(values: string[]): string[] {
@@ -39,7 +38,6 @@ export function useRunFilters(runs: RunSummary[]) {
       taskStatuses: unique(runs.flatMap((run) => run.taskStatuses ?? [])),
       engines: unique(runs.map((run) => run.engine ?? "")),
       models: unique(runs.map((run) => run.model)),
-      outcomes: unique(runs.map((run) => run.outcome)),
     }),
     [runs],
   );
@@ -59,7 +57,6 @@ export function useRunFilters(runs: RunSummary[]) {
         matches(selected.taskStatuses, run.taskStatuses ?? []) &&
         matches(selected.engines, run.engine ? [run.engine] : []) &&
         matches(selected.models, [run.model]) &&
-        matches(selected.outcomes, [run.outcome]) &&
         (!cutoff || timestamp >= cutoff) &&
         (!fromTime || timestamp >= fromTime) &&
         (!toTime || timestamp <= toTime)

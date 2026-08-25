@@ -6,6 +6,9 @@ test.describe("Run filters", () => {
     await mockAllAPIs(page);
     await page.goto("/");
 
+    await expect(page.getByLabel("Filter by Task status")).toBeVisible();
+    await expect(page.getByLabel("Filter by Outcome")).toHaveCount(0);
+
     await page.getByLabel("Filter by Skill").click();
     await expect(page.getByRole("checkbox", { name: "code-explainer" })).toBeVisible();
 

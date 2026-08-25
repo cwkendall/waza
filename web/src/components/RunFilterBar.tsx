@@ -155,7 +155,6 @@ export default function RunFilterBar({
         <FacetMenu facet="taskStatuses" label="Task status" filters={filters} />
         <FacetMenu facet="engines" label="Engine" filters={filters} />
         <FacetMenu facet="models" label="Model" filters={filters} />
-        <FacetMenu facet="outcomes" label="Outcome" filters={filters} />
         <DateMenu filters={filters} />
 
         <span className="ml-auto text-sm text-zinc-400">
