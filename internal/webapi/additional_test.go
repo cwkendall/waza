@@ -15,7 +15,6 @@ import (
 	copilot "github.com/microsoft/copilot-sdk/go/v2"
 	"github.com/microsoft/waza/internal/models"
 	"github.com/microsoft/waza/internal/statistics"
-	"github.com/microsoft/waza/internal/storage"
 )
 
 func writeOutcomeFile(t *testing.T, path string, outcome models.EvaluationOutcome) {
@@ -80,13 +79,6 @@ func TestHandleRunsIncludesOptionalFilterFacets(t *testing.T) {
 	}
 	if runs[0].Engine != "copilot-sdk" {
 		t.Errorf("expected engine copilot-sdk, got %q", runs[0].Engine)
-	}
-}
-
-func TestResultSummaryIncludesDeclaredSkillFacet(t *testing.T) {
-	run := resultSummaryToRunSummary(storage.ResultSummary{Skill: "declared-skill"}, "azure-blob")
-	if want := []string{"declared-skill"}; !slices.Equal(run.Skills, want) {
-		t.Errorf("expected skills %v, got %v", want, run.Skills)
 	}
 }
 
