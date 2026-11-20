@@ -734,11 +734,11 @@ waza replay <snapshot.json> [flags]
 | `--mode` | string | `model-replay` | Offline consistency check. `live` is unsupported and returns exit code `2`. |
 | `--bisect` | string | | Path to a second snapshot to compare against the primary. Reports the first divergent turn. |
 | `--json` | bool | false | Emit machine-readable JSON to stdout instead of a human summary. |
-| `--strict` | bool | true | In `model-replay` mode, also re-check final status and grader outcome consistency. |
+| `--strict` | bool | true | In `model-replay` mode, also re-check final status against explicitly recorded grader and checkpoint outcomes. |
 
 ### Modes
 
-- **`model-replay`** — Re-checks the snapshot's grader outcomes and tool-event tape for internal consistency (monotonic sequence, validation/score agreement). Fast, fully offline, ideal for CI.
+- **`model-replay`** — Checks the stored tool-event array in its existing order for out-of-order, duplicate, and missing sequence numbers, plus validation/score agreement. In strict mode, a passed status also diverges when an explicitly recorded final validation failed or a checkpoint has failed/error status. Missing `passed`/`score` fields and omitted checkpoint records are not treated as failures; skipped/error result statuses are not reinterpreted. Fast, fully offline, ideal for CI.
 - **`live`** — Unsupported; returns exit code `2`. No live replay behavior or delivery date is promised.
 
 ### Exit codes
@@ -2078,7 +2078,7 @@ Copilot-backed runs query the SDK's typed `session.usage.getMetrics` after compl
 | `summary.usage.model_metrics.<model>.ai_credits` | Final AI Credits attributed to a model |
 | `summary.usage.model_metrics.<model>.{input,output,cache_read,cache_write}_tokens` | Token-category diagnostics |
 
-The CLI usage summary prints `AI Credits` (and a per-model column) at nano-unit precision, and the classic dashboard shows **AI Credits** plus a **Usage by model** table. Totals include task, trigger, and prompt-grader sessions initiated by waza, not account-wide Copilot usage. A run or model aggregate with missing contributing metrics is unavailable, never a partial subtotal. Standalone v0.40.0 uses `github.com/github/copilot-sdk/go` v1.0.28 with bundled CLI 1.0.105; published standalone `v0.39.1` uses SDK v1.0.21 and CLI 1.0.85. Older result artifacts show `—` in the dashboard (`n/a` in the CLI) rather than an estimate.
+The CLI usage summary prints `AI Credits` (and a per-model column) at nano-unit precision, and the classic dashboard shows **AI Credits** plus a **Usage by model** table. Totals include task, trigger, and prompt-grader sessions initiated by waza, not account-wide Copilot usage. A run or model aggregate with missing contributing metrics is unavailable, never a partial subtotal. The current source uses `github.com/github/copilot-sdk/go` v1.0.34 with bundled CLI 1.0.112. Standalone v0.40.0 uses SDK v1.0.28 with bundled CLI 1.0.105; published standalone `v0.39.1` uses SDK v1.0.21 and CLI 1.0.85. Older result artifacts show `—` in the dashboard (`n/a` in the CLI) rather than an estimate.
 
 ## waza telemetry
 
@@ -2158,8 +2158,12 @@ graders:
 
 **Requirements:**
 - Pairwise mode requires the `--baseline` flag on `waza run`
-- Baseline execution must complete before pairwise comparison runs
+- The skills-disabled baseline pass completes before the skills-enabled pass
+- Outputs are matched by task ID and trial; the final retry attempt is compared
+- A successful empty output is valid, but a missing or failed baseline output stops the comparison
 - Each task is evaluated twice: once without the skill (baseline) and once with it (treatment)
+- Pairwise grading is not supported by saved-result `waza grade`; rerun with `waza run --baseline`
+- Pairwise judgments decide skill impact and the exit code: judged tasks contribute `(skill_wins - baseline_wins) / judgments`, other tasks their pass-rate delta, and the run exits `1` unless the mean is positive (counts are saved in `skill_impact.pairwise_summary`)
 
 **Example:**
 ```bash

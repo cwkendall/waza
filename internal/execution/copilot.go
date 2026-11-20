@@ -1980,10 +1980,9 @@ func sessionSandboxConfiguration(workspaceDir string, readonlyDirs []string, con
 			},
 			UserPolicy: &rpc.SandboxConfigUserPolicy{
 				Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
-					ClearPolicyOnExit: copilot.Bool(true),
-					DeniedPaths:       deniedTempDirs,
-					ReadonlyPaths:     readonlyPaths,
-					ReadwritePaths:    readwritePaths,
+					DeniedPaths:    deniedTempDirs,
+					ReadonlyPaths:  readonlyPaths,
+					ReadwritePaths: readwritePaths,
 				},
 				Network: &rpc.SandboxConfigUserPolicyNetwork{
 					AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
