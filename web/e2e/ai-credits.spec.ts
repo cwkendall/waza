@@ -29,7 +29,7 @@ test("CSV export preserves numeric credits, nano precision, and empty unavailabl
     ] }),
   );
   await page.goto("/");
-  await expect(page.getByText("code-explainer")).toBeVisible();
+  await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
   await expect(page.locator("tbody").getByText("0.00001", { exact: true })).toBeVisible();
   await expect(page.locator("tbody").getByText("1.123456789", { exact: true })).toBeVisible();
   const downloadEvent = page.waitForEvent("download");
@@ -121,7 +121,8 @@ for (const availability of ["reported", "mixed", "unavailable"] as const) {
       await expect(chart.locator("svg")).toContainText("9/3");
       if (availability === "mixed") {
         await expect(chart.locator("svg")).not.toContainText("9/2");
-        await page.locator("select").selectOption("claude-sonnet-4");
+        await page.getByLabel("Filter by Model").click();
+        await page.getByRole("checkbox", { name: "claude-sonnet-4" }).check();
         await expect(chart.getByRole("status")).toContainText("1 of 1");
         await expect(chart.getByText("AI Credit usage unavailable for these runs.")).toBeVisible();
       }
