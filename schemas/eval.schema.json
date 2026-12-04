@@ -289,10 +289,11 @@
           "type": "string",
           "enum": [
             "copilot-sdk",
+            "amp",
             "mock",
             "harbor"
           ],
-          "description": "Execution engine: copilot-sdk for native evaluations, mock for harness testing, harbor for optional container/cloud batch execution. Configure the Harbor agent and sandbox with waza run flags."
+          "description": "Execution engine: copilot-sdk for native evaluations, amp for native evaluations through the Amp CLI (single-turn tasks; requires an explicit model), mock for harness testing, harbor for optional container/cloud batch execution. Configure the Harbor agent and sandbox with waza run flags."
         },
         "workspace_capture": {
           "type": "string",
@@ -318,7 +319,7 @@
         "reasoning_effort": {
           "type": "string",
           "enum": ["low", "medium", "high", "xhigh", "max"],
-          "description": "Reasoning effort for copilot-sdk task and responder sessions."
+          "description": "Reasoning effort for copilot-sdk task and responder sessions, or the amp --effort level for amp tasks."
         },
         "max_attempts": {
           "type": "integer",
@@ -390,12 +391,15 @@
       },
       "allOf": [
         {
-          "if": {
-            "anyOf": [
-              { "required": ["reasoning_effort"] },
-              { "required": ["judge_reasoning_effort"] }
-            ]
-          },
+          "if": { "required": ["reasoning_effort"] },
+          "then": {
+            "properties": {
+              "executor": { "enum": ["copilot-sdk", "amp"] }
+            }
+          }
+        },
+        {
+          "if": { "required": ["judge_reasoning_effort"] },
           "then": {
             "properties": {
               "executor": { "const": "copilot-sdk" }

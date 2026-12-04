@@ -441,10 +441,10 @@ config:
 | `parallel`          | bool      | false             | Run tasks concurrently                                      |
 | `workers`           | int       | 0                 | Number of parallel workers; 0 auto-sizes                    |
 | `model`             | string    | _required_        | Default model for tasks (override with `--model` flag)      |
-| `reasoning_effort`  | string    | model default     | Copilot SDK task/responder effort: `low`, `medium`, `high`, `xhigh`, or `max` |
+| `reasoning_effort`  | string    | model default     | Copilot SDK task/responder effort, or `amp --effort` for the `amp` executor: `low`, `medium`, `high`, `xhigh`, or `max` |
 | `judge_model`       | string    | (same as `model`) | Model for `prompt`-type graders (LLM-as-judge)              |
 | `judge_reasoning_effort` | string | judge default | Copilot SDK default effort for `prompt` graders, including `continue_session` graders; the grader can override it |
-| `executor`          | string    | `copilot-sdk`     | Executor: `mock` (harness only), `copilot-sdk` (native agent) or `harbor` (optional container/cloud batch; see Harbor execution above) |
+| `executor`          | string    | `copilot-sdk`     | Executor: `mock` (harness only), `copilot-sdk` (native agent), `amp` (Amp CLI; see [Amp executor](#amp-executor)) or `harbor` (optional container/cloud batch; see Harbor execution above) |
 | `max_attempts`      | int       | 0                 | Maximum retry attempts per task on failure (0 = no retries) |
 | `group_by`          | string    | —                 | Group results by `model` or each task's complete ordered `tags` set; commas/backslashes are escaped and an empty tag is shown as `\0` |
 | `fail_fast`         | bool      | false             | Stop the entire run on first task failure                   |
@@ -476,6 +476,7 @@ or `other`.
 
 With an explicit hosted reasoning effort, use a concrete model from `waza models`,
 not `auto`.
+
 Waza checks the hosted runtime's supported-effort metadata before session creation
 and resumption, rejecting unsupported values rather than silently downgrading them.
 Custom providers use their own model IDs and receive the effort directly because
@@ -484,6 +485,31 @@ and checkpoint definitions may override `judge_reasoning_effort`; agent effort
 stays eval-level. `--judge-model MODEL_ID` sets the default prompt judge model
 for `waza run` or `waza grade`; an explicit grader `config.model` takes
 precedence.
+
+### Amp executor
+
+`executor: amp` runs each task as `amp -x <prompt> --stream-json --model <model>`
+through the Amp CLI. Waza uses `AMP_CLI_PATH` when it is set and otherwise runs
+`amp` from `PATH`; the CLI must already be signed in.
+
+- `model` is required and is passed to `--model`. Waza never falls back to
+  automatic model selection. `reasoning_effort` is passed to `--effort`.
+- Each task runs in a new temporary workspace outside any Git repository. For
+  assisted runs, Waza copies the target skill into `.agents/skills/<name>/` in
+  that workspace so Amp discovers it; baseline runs receive no skills. Copied
+  skill files are part of the captured workspace.
+- Amp has no system-prompt flag, so the injected skill body, trigger routing
+  instruction and instruction files are placed before the task prompt.
+- A generated settings file rejects every MCP server, disables global and
+  Claude Code skills, and disables tools that reach outside the workspace, such
+  as web search, subagents and other threads.
+- The final result, tool calls, token usage, thread ID and workspace files are
+  read from Amp's stream. Waza does not record a Copilot-style event transcript.
+
+The `amp` executor rejects Copilot-only features with an error: `prompt`
+graders and `judge_reasoning_effort`, follow-up prompts and responders,
+`mcp_servers` and MCP mocks, command mocks, `native_user_input` and `.agent.md`
+tool policies.
 
 ### Required-skill discovery
 

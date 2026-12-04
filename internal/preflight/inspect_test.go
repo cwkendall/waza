@@ -360,6 +360,21 @@ mcp_mocks:
 	require.NotContains(t, string(data), "invalid.example")
 }
 
+func TestInspectAmpExecutorIsImplementedButUnverifiedAtRuntime(t *testing.T) {
+	path, _ := writeSuite(t, strings.ReplaceAll(validEval, "executor: mock", "executor: amp"), validTask)
+	r := Inspect(path, Options{})
+	require.False(t, r.Failed(false), "%+v", r.Diagnostics)
+	require.Equal(t, "amp", r.Executor)
+	require.Contains(t, r.Capabilities, Capability{Name: "task_execution", State: Verified,
+		Meaning: "Static implementation supports task execution; runtime availability is not assessed."})
+	require.True(t, hasDiagnostic(r, "runtime.availability", Unresolved), "%+v", r.Diagnostics)
+	require.False(t, hasDiagnostic(r, "runtime.executor", Unsupported))
+	for _, name := range []string{"mcp_servers", "command_mocks", "runtime_tool_boundary"} {
+		require.Contains(t, r.Capabilities, Capability{Name: name, State: Unsupported,
+			Meaning: "Static capability only; not proof of configuration enforcement or task success."})
+	}
+}
+
 func nativeUserInputEval(version string) string {
 	return strings.Replace(recoveryEval(version), "executor: copilot-sdk", "executor: copilot-sdk\n  native_user_input: true", 1)
 }

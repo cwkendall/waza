@@ -15,6 +15,8 @@ var newRunEngine = func(cfg models.Config) (execution.AgentEngine, error) {
 		return execution.NewCopilotEngineBuilder(cfg.ModelID, &execution.CopilotEngineBuilderOptions{
 			NewCopilotClient: newCopilotClientFn,
 		}).Build(), nil
+	case "amp":
+		return execution.NewAmpEngine(cfg.ModelID), nil
 	default:
 		return nil, fmt.Errorf("unknown engine type: %s", cfg.EngineType)
 	}

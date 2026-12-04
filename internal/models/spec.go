@@ -685,7 +685,15 @@ func (s *EvalSpec) Validate() error {
 	if !ValidReasoningEffort(s.Config.JudgeReasoningEffort) {
 		return fmt.Errorf("judge_reasoning_effort must be one of low, medium, high, xhigh, or max, got %q", s.Config.JudgeReasoningEffort)
 	}
-	if s.Config.EngineType != "copilot-sdk" && (s.Config.ReasoningEffort != "" || s.Config.JudgeReasoningEffort != "") {
+	if s.Config.EngineType == "amp" {
+		// Amp maps reasoning_effort to `amp --effort`; it cannot run judges.
+		if s.Config.JudgeReasoningEffort != "" {
+			return fmt.Errorf("judge_reasoning_effort requires executor copilot-sdk; the amp executor does not run prompt graders")
+		}
+		if len(s.MCPMocks) > 0 || len(s.Config.ServerConfigs) > 0 {
+			return fmt.Errorf("mcp_servers and mcp_mocks require executor copilot-sdk; the amp executor rejects all MCP servers")
+		}
+	} else if s.Config.EngineType != "copilot-sdk" && (s.Config.ReasoningEffort != "" || s.Config.JudgeReasoningEffort != "") {
 		return fmt.Errorf("reasoning_effort and judge_reasoning_effort require executor copilot-sdk")
 	}
 	for _, g := range s.Graders {
@@ -751,6 +759,9 @@ func validateGraderReasoningEffort(name string, parameters GraderParameters, exe
 	params, ok := parameters.(PromptGraderParameters)
 	if !ok {
 		return nil
+	}
+	if executor == "amp" {
+		return fmt.Errorf("prompt grader %q requires executor copilot-sdk or mock; the amp executor cannot provide judge grading tools", name)
 	}
 	if err := params.ValidateEvidenceContext(); err != nil {
 		return fmt.Errorf("prompt grader %q: %w", name, err)

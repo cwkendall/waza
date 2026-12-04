@@ -332,6 +332,10 @@ func inspectCapabilities(r *Report, spec *models.EvalSpec) {
 		r.add("runtime.availability", Unresolved, r.Source, "", "",
 			"Model, CLI/SDK installation, authentication, permissions, and live resulting state are not checked offline.",
 			"Verify runtime readiness explicitly outside preflight; do not treat a success message as external-state evidence.")
+	case "amp":
+		r.add("runtime.availability", Unresolved, r.Source, "", "",
+			"Model, Amp CLI installation, authentication, and live resulting state are not checked offline.",
+			"Verify Amp CLI readiness explicitly outside preflight; do not treat a success message as external-state evidence.")
 	case "mock":
 		meaning = "Deterministic harness only; not evidence of agent quality or live side effects."
 	case "harbor":
