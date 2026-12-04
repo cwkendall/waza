@@ -133,6 +133,7 @@ if [ "$(wc -l < "$log.launches")" -le "${FAKE_AMP_RESETS:-0}" ]; then
   echo "Error: TypeError: ECONNRESET: The socket connection was closed unexpectedly." >&2; exit 1
 fi
 pwd -P > "$log.cwd"
+printf '%s' "$XDG_CONFIG_HOME" > "$log.xdg"
 : > "$log.args"
 for a in "$@"; do printf '%s\0' "$a" >> "$log.args"; done
 case "$FAKE_AMP_MODE" in
@@ -313,6 +314,11 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "eval-trial", label, "trial threads are labelled so they can be found and filtered")
 	assert.Contains(t, args, "--no-archive-after-execute", "the thread stays open for follow-up turns")
+	xdg, err := os.ReadFile(fake.log + ".xdg")
+	require.NoError(t, err)
+	entries, err := os.ReadDir(string(xdg))
+	require.NoError(t, err, "XDG_CONFIG_HOME is a real directory")
+	assert.Empty(t, entries, "no personal Amp config (AGENTS.md, skills) reaches a trial")
 	assert.Nil(t, fake.archiveCalls(), "a turn leaves the thread open; the trial archives it after its last turn")
 	model, ok := flagValue(args, "-m")
 	require.True(t, ok)

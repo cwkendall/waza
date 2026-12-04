@@ -61,6 +61,7 @@ type AmpEngine struct {
 	workspaces    []string
 	gitResources  []GitResource
 	usage         map[string]*models.UsageStats
+	configHome    string // empty XDG_CONFIG_HOME for every amp process
 }
 
 // NewAmpEngine creates an Amp engine. defaultModelID is used when a request
@@ -106,7 +107,14 @@ func (e *AmpEngine) Initialize(ctx context.Context) error {
 		_ = os.RemoveAll(settingsDir)
 		return fmt.Errorf("writing amp settings file: %w", err)
 	}
-	e.cliPath, e.settingsDir, e.settingsPath = resolved, settingsDir, settingsPath
+	// An empty config home keeps the user's own Amp config (AGENTS.md, skills)
+	// out of trials. Workspace guidance from the Amp server still applies.
+	configHome := filepath.Join(settingsDir, "config")
+	if err := os.Mkdir(configHome, 0o700); err != nil {
+		_ = os.RemoveAll(settingsDir)
+		return fmt.Errorf("creating amp config home: %w", err)
+	}
+	e.cliPath, e.settingsDir, e.settingsPath, e.configHome = resolved, settingsDir, settingsPath, configHome
 	e.initialized = true
 	return nil
 }
@@ -141,7 +149,7 @@ func validateAmpRequest(req *ExecutionRequest) error {
 
 // Execute runs one Amp process for req and maps its stream to a response.
 func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*ExecutionResponse, error) {
-	cliPath, settingsPath, err := e.executeSettings(ctx)
+	cliPath, settingsPath, configHome, err := e.executeSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +171,7 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 		return nil, err
 	}
 
-	run, errMsg, retries, err := runAmpWithStartRetries(ctx, req, cliPath, workingDir, args)
+	run, errMsg, retries, err := runAmpWithStartRetries(ctx, req, cliPath, configHome, workingDir, args)
 	if err != nil {
 		return nil, err
 	}
@@ -177,23 +185,23 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 	return resp, nil
 }
 
-// executeSettings returns the CLI and settings paths once the engine is ready
-// to run a request.
-func (e *AmpEngine) executeSettings(ctx context.Context) (cliPath, settingsPath string, err error) {
+// executeSettings returns the CLI path, settings path and config home once the
+// engine is ready to run a request.
+func (e *AmpEngine) executeSettings(ctx context.Context) (cliPath, settingsPath, configHome string, err error) {
 	e.mu.Lock()
 	initialized, shutdown := e.initialized, e.shutdown
-	cliPath, settingsPath = e.cliPath, e.settingsPath
+	cliPath, settingsPath, configHome = e.cliPath, e.settingsPath, e.configHome
 	e.mu.Unlock()
 	if shutdown {
-		return "", "", errors.New("amp engine is shut down")
+		return "", "", "", errors.New("amp engine is shut down")
 	}
 	if !initialized {
-		return "", "", fmt.Errorf("engine was not initialized. Initialize needs to be called before Execute")
+		return "", "", "", fmt.Errorf("engine was not initialized. Initialize needs to be called before Execute")
 	}
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return cliPath, settingsPath, nil
+	return cliPath, settingsPath, configHome, nil
 }
 
 // ampModel returns the request model, or the engine default. It never selects
@@ -269,12 +277,12 @@ type ampRun struct {
 
 // runAmp starts amp with args in workingDir, parses its stream until it exits
 // and removes anything the agent left running in its process group.
-func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, workingDir string, args []string) (*ampRun, error) {
+func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string) (*ampRun, error) {
 	runCtx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
 	cmd := exec.CommandContext(runCtx, cliPath, args...)
 	cmd.Dir = workingDir
-	cmd.Env = os.Environ()
+	cmd.Env = ampEnv(configHome)
 	configureAmpProcess(cmd)
 	// Bound how long Wait waits on stdout/stderr held open by processes the
 	// agent left running after amp itself exited.
@@ -320,9 +328,9 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, workingDir stri
 // turn that continues a thread, or that produced a thread ID, any event or any
 // usage, is never retried. The last failure is returned when retries run out
 // or the trial context ends during a wait.
-func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, workingDir string, args []string) (*ampRun, string, int, error) {
+func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string) (*ampRun, string, int, error) {
 	for retries := 0; ; retries++ {
-		run, err := runAmp(ctx, req, cliPath, workingDir, args)
+		run, err := runAmp(ctx, req, cliPath, configHome, workingDir, args)
 		if err != nil {
 			return nil, "", retries, err
 		}
@@ -651,10 +659,10 @@ func (e *AmpEngine) Shutdown(ctx context.Context) error {
 // trial, so Shutdown archives nothing and stays within its deadline.
 func (e *AmpEngine) FinishTrial(ctx context.Context, sessionID string) {
 	e.mu.Lock()
-	ready, cliPath, settingsPath := e.initialized && !e.shutdown, e.cliPath, e.settingsPath
+	ready, cliPath, settingsPath, configHome := e.initialized && !e.shutdown, e.cliPath, e.settingsPath, e.configHome
 	e.mu.Unlock()
 	if ready {
-		archiveAmpThread(ctx, cliPath, settingsPath, sessionID)
+		archiveAmpThread(ctx, cliPath, settingsPath, configHome, sessionID)
 	}
 }
 
@@ -697,22 +705,22 @@ const ampTrialLabel = "eval-trial"
 // is logged, leaves one unarchived thread and does not change any trial
 // outcome. It runs even when the trial was canceled, because killed trials
 // leave threads too.
-func archiveAmpThread(parent context.Context, cliPath, settingsPath, threadID string) {
-	stderr, err := runAmpArchive(parent, cliPath, settingsPath, threadID)
+func archiveAmpThread(parent context.Context, cliPath, settingsPath, configHome, threadID string) {
+	stderr, err := runAmpArchive(parent, cliPath, settingsPath, configHome, threadID)
 	if err == nil {
 		return
 	}
 	slog.WarnContext(parent, "retrying amp trial thread archive", "at", time.Now().UTC().Format(time.RFC3339),
 		"thread", threadID, "delay", ampArchiveRetryDelay, "error", err, "stderr", stderr)
 	time.Sleep(ampArchiveRetryDelay)
-	if stderr, err := runAmpArchive(parent, cliPath, settingsPath, threadID); err != nil {
+	if stderr, err := runAmpArchive(parent, cliPath, settingsPath, configHome, threadID); err != nil {
 		slog.WarnContext(parent, "failed to archive amp trial thread", "thread", threadID, "error", err, "stderr", stderr)
 	}
 }
 
 // runAmpArchive runs one `amp threads archive` call and returns its trimmed
 // stderr tail.
-func runAmpArchive(parent context.Context, cliPath, settingsPath, threadID string) (string, error) {
+func runAmpArchive(parent context.Context, cliPath, settingsPath, configHome, threadID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
 	// Run from a fresh directory of our own, never Waza's working directory
@@ -725,9 +733,20 @@ func runAmpArchive(parent context.Context, cliPath, settingsPath, threadID strin
 	defer func() { _ = os.RemoveAll(dir) }()
 	cmd := exec.CommandContext(ctx, cliPath, "--settings-file", settingsPath, "threads", "archive", threadID)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = ampEnv(configHome)
 	stderr := &tailBuffer{limit: ampStderrTailBytes}
 	cmd.Stderr = stderr
 	err = cmd.Run()
 	return strings.TrimSpace(stderr.String()), err
+}
+
+// ampEnv is the process environment with XDG_CONFIG_HOME replaced.
+func ampEnv(configHome string) []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "XDG_CONFIG_HOME="+configHome)
 }
