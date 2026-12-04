@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -429,8 +430,9 @@ func TestCopilotNoSessionID(t *testing.T) {
 	expectedSystemMsg := buildSkillSystemMessage(grantedSkillDirs, "target", true)
 
 	expectedConfig := sessionConfigMatcher{
-		t:         t,
-		sourceDir: sourceDir,
+		t:              t,
+		sourceDir:      sourceDir,
+		freshConfigDir: true,
 		expected: copilot.CreateSessionOptions{
 			Model:       expectedModel,
 			Permissions: copilot.SessionPermissionOptions{OnRequest: allowAllTools},
@@ -485,6 +487,81 @@ func TestCopilotNoSessionID(t *testing.T) {
 	require.True(t, resp.Success)
 	require.Equal(t, "this-model-wins", resp.ModelID)
 	require.Equal(t, 1, unregisterCount) // only slog handler is unsubscribed; events collector stays alive for shutdown
+}
+
+func TestCopilotSandboxedSessionsUseFreshConfigDirectories(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	clientMock := newClientMock(ctrl)
+	clientMock.EXPECT().ListModels(gomock.Any()).Return([]copilot.Model{reasoningModel("gpt-4o-mini", "high")}, nil).AnyTimes()
+	sandbox := models.SandboxConfig{Enabled: true}
+
+	newSession := func(id string) *MockCopilotSession {
+		session := newSessionMock(ctrl)
+		session.EXPECT().SessionID().Return(id).AnyTimes()
+		session.EXPECT().ConfigureSandbox(gomock.Any(), gomock.Any(), gomock.Any(), sandbox).Return(nil).AnyTimes()
+		session.EXPECT().On(gomock.Any()).Return(func() {}).AnyTimes()
+		session.EXPECT().SendAndWait(gomock.Any(), gomock.Any()).Return(&copilot.SessionEvent{}, nil).AnyTimes()
+		session.EXPECT().Disconnect().AnyTimes()
+		return session
+	}
+	configDirs := map[string]string{}
+	created := []*MockCopilotSession{newSession("sandbox-a"), newSession("sandbox-b")}
+	clientMock.EXPECT().CreateSession(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, cfg *copilot.CreateSessionOptions) (CopilotSession, error) {
+			session := created[len(configDirs)]
+			configDirs[session.SessionID()] = cfg.ConfigDirectory
+			return session, nil
+		}).Times(2)
+	var resumedConfigDir string
+	clientMock.EXPECT().ResumeSessionWithOptions(gomock.Any(), "sandbox-a", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, cfg *copilot.ResumeSessionOptions) (CopilotSession, error) {
+			resumedConfigDir = cfg.ConfigDirectory
+			return newSession("sandbox-a"), nil
+		})
+	clientMock.EXPECT().DeleteSession(gomock.Any(), gomock.Any()).AnyTimes()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	engine := NewCopilotEngineBuilder("gpt-4o-mini", &CopilotEngineBuilderOptions{
+		NewCopilotClient:    func(*copilot.ClientOptions) CopilotClient { return clientMock },
+		SanitizeEnvironment: true,
+	}).Build()
+	require.NoError(t, engine.Initialize(ctx))
+
+	execute := func(sessionID string) {
+		t.Helper()
+		resp, err := engine.Execute(ctx, &ExecutionRequest{
+			Message: "hello?", ModelID: "gpt-4o-mini", SessionID: sessionID,
+			NoSkills: true, Sandbox: &sandbox,
+		})
+		require.NoError(t, err)
+		require.Empty(t, resp.ErrorMsg)
+	}
+	execute("")
+	execute("")
+	execute("sandbox-a")
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	require.Len(t, configDirs, 2)
+	for _, dir := range configDirs {
+		require.True(t, filepath.IsAbs(dir), "config directory %q must be absolute", dir)
+		require.NotEqual(t, filepath.Join(home, ".copilot"), dir)
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.True(t, info.IsDir())
+		entries, readErr := os.ReadDir(dir)
+		require.NoError(t, readErr)
+		require.Empty(t, entries, "a sandboxed session starts from an empty config directory")
+	}
+	require.NotEqual(t, configDirs["sandbox-a"], configDirs["sandbox-b"], "each sandboxed session gets its own config directory")
+	require.Equal(t, configDirs["sandbox-a"], resumedConfigDir, "resuming a sandboxed session keeps its config directory")
+
+	require.NoError(t, engine.Shutdown(context.Background()))
+	for _, dir := range configDirs {
+		_, statErr := os.Stat(dir)
+		require.ErrorIs(t, statErr, fs.ErrNotExist, "shutdown removes the session config directory")
+	}
 }
 
 func TestResolveSandboxSkillDirs_SelectsNamedAgentDirectory(t *testing.T) {
@@ -554,8 +631,9 @@ func TestCopilotResumeSessionID(t *testing.T) {
 	sandbox := models.SandboxConfig{Enabled: true}
 
 	expectedConfig := sessionConfigMatcher{
-		t:         t,
-		sourceDir: sourceDir,
+		t:              t,
+		sourceDir:      sourceDir,
+		freshConfigDir: true,
 		expected: copilot.ResumeSessionOptions{
 			Model:       "gpt-4o-mini",
 			Permissions: copilot.SessionPermissionOptions{OnRequest: allowAllTools},
@@ -1523,6 +1601,8 @@ type sessionConfigMatcher struct {
 	expected  any
 	sourceDir string
 	t         *testing.T
+	// freshConfigDir expects a private config directory (sandboxed sessions).
+	freshConfigDir bool
 }
 
 func (m sessionConfigMatcher) Matches(x any) bool {
@@ -1542,6 +1622,10 @@ func (m sessionConfigMatcher) Matches(x any) bool {
 		}
 
 		c.WorkingDirectory = ""
+		if m.freshConfigDir {
+			require.DirExists(m.t, c.ConfigDirectory)
+			c.ConfigDirectory = ""
+		}
 
 		// Equal can't compare function ptrs..
 		expected.Permissions.OnRequest = nil
@@ -1576,6 +1660,10 @@ func (m sessionConfigMatcher) Matches(x any) bool {
 		}
 
 		c.WorkingDirectory = ""
+		if m.freshConfigDir {
+			require.DirExists(m.t, c.ConfigDirectory)
+			c.ConfigDirectory = ""
+		}
 
 		// Equal can't compare function ptrs..
 		expected.Permissions.OnRequest = nil

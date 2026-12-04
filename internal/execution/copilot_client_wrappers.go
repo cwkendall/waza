@@ -137,7 +137,11 @@ func (w *copilotClientWrapper) CreateSession(ctx context.Context, config *copilo
 		return nil, err
 	}
 
-	return &copilotSessionWrapper{inner: sess, client: w.inner, owner: w, getStatus: w.inner.GetStatus, processEnv: w.processEnv}, nil
+	wrapped := &copilotSessionWrapper{inner: sess, client: w.inner, owner: w, getStatus: w.inner.GetStatus, processEnv: w.processEnv}
+	if config != nil {
+		wrapped.configDirectory = config.ConfigDirectory
+	}
+	return wrapped, nil
 }
 
 func (w *copilotClientWrapper) ResumeSessionWithOptions(ctx context.Context, sessionID string, config *copilot.ResumeSessionOptions) (CopilotSession, error) {
@@ -149,7 +153,11 @@ func (w *copilotClientWrapper) ResumeSessionWithOptions(ctx context.Context, ses
 		return nil, err
 	}
 
-	return &copilotSessionWrapper{inner: sess, client: w.inner, owner: w, getStatus: w.inner.GetStatus, processEnv: w.processEnv}, nil
+	wrapped := &copilotSessionWrapper{inner: sess, client: w.inner, owner: w, getStatus: w.inner.GetStatus, processEnv: w.processEnv}
+	if config != nil {
+		wrapped.configDirectory = config.ConfigDirectory
+	}
+	return wrapped, nil
 }
 
 // Start confirms the reap of an identified child or reports uncertainty: the
@@ -264,12 +272,15 @@ func (w *copilotClientWrapper) ListModels(ctx context.Context) ([]copilot.Model,
 // and only has to exist because [copilot.Session.SessionID] is a field, so we can't represent
 // it in an interface...
 type copilotSessionWrapper struct {
-	inner        *copilot.Session
-	client       *copilot.Client
-	owner        *copilotClientWrapper
-	getStatus    func(context.Context) (*copilot.GetStatusResponse, error)
-	processEnv   []string
-	disconnected bool
+	inner      *copilot.Session
+	client     *copilot.Client
+	owner      *copilotClientWrapper
+	getStatus  func(context.Context) (*copilot.GetStatusResponse, error)
+	processEnv []string
+	// configDirectory is the session's private config root, if any; the
+	// usage fallback must resume from the same root.
+	configDirectory string
+	disconnected    bool
 }
 
 func (w *copilotSessionWrapper) checkSandboxRuntime(ctx context.Context) error {
@@ -401,5 +412,5 @@ func (w *copilotSessionWrapper) resumeForUsage(ctx context.Context, sessionID st
 		w.owner.beginRuntimeRequest()
 		defer w.owner.endRuntimeRequest()
 	}
-	return w.client.ResumeSession(ctx, sessionID, &copilot.ResumeSessionOptions{})
+	return w.client.ResumeSession(ctx, sessionID, &copilot.ResumeSessionOptions{ConfigDirectory: w.configDirectory})
 }

@@ -160,6 +160,9 @@ type CopilotEngine struct {
 	shuttingDown      bool
 	keepWorkspace     bool // when true, skip workspace cleanup on shutdown
 	cloneGitResources func(context.Context, []models.GitResource, string) ([]GitResource, error)
+	// sandboxConfigDirs holds each sandboxed session's private Copilot config
+	// directory, reused on resume and removed at Shutdown.
+	sandboxConfigDirs map[string]*evidenceJudgeDirs
 
 	// Persistent sessions stay bound to the client generation that created
 	// them, even if later new sessions refresh to a replacement shared client.
@@ -733,6 +736,14 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	}
 	sessionModel, inference := e.provider.session(modelID, req.ReasoningEffort)
 
+	// Sandboxed sessions never read the host's Copilot config or state: each
+	// gets an empty config directory that it keeps across resumes.
+	configDir, newConfigDirs, err := e.sandboxSessionConfigDir(req.SessionID, sandbox)
+	if err != nil {
+		return nil, err
+	}
+	defer closeUntrackedSandboxConfigDirs(&newConfigDirs)
+
 	if req.SessionID == "" {
 		// Create session with updated API
 		session, err = client.CreateSession(ctx, &copilot.CreateSessionOptions{
@@ -751,6 +762,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			},
 			Skills:                copilot.SessionSkillOptions{Directories: skillDirs, Enabled: enableSkills},
 			WorkingDirectory:      workingDir,
+			ConfigDirectory:       configDir,
 			SystemMessage:         systemMessage,
 			Events:                copilot.SessionEventOptions{Streaming: streamingPtr(req.Streaming)},
 			MCP:                   copilot.SessionMCPOptions{Servers: req.MCPServers},
@@ -768,13 +780,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		})
 
 		if err != nil {
-			if op := operationFrom(ctx); op != nil {
-				op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
-				op.report(StageExecute, CodeCreate, "")
-				return nil, op.err()
-			}
-			return nil, fmt.Errorf("failed to create session: %w",
-				addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled()))
+			return nil, e.sessionStartError(ctx, err, CodeCreate, "", modelID, sessionModel)
 		}
 	} else {
 		session, err = client.ResumeSessionWithOptions(ctx, req.SessionID, &copilot.ResumeSessionOptions{
@@ -794,6 +800,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			// these are the directory for the skill itself.
 			Skills:                copilot.SessionSkillOptions{Directories: skillDirs, Enabled: enableSkills},
 			WorkingDirectory:      workingDir,
+			ConfigDirectory:       configDir,
 			SystemMessage:         systemMessage,
 			Events:                copilot.SessionEventOptions{Streaming: streamingPtr(req.Streaming)},
 			MCP:                   copilot.SessionMCPOptions{Servers: req.MCPServers},
@@ -811,17 +818,12 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		})
 
 		if err != nil {
-			if op := operationFrom(ctx); op != nil {
-				op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
-				op.report(StageExecute, CodeResume, req.SessionID)
-				return nil, op.err()
-			}
-			return nil, fmt.Errorf("failed to resume session (%s): %w", req.SessionID,
-				addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled()))
+			return nil, e.sessionStartError(ctx, err, CodeResume, req.SessionID, modelID, sessionModel)
 		}
 	}
 
 	sessionID := session.SessionID()
+	e.trackSandboxConfigDirs(sessionID, &newConfigDirs)
 	deleteSession := req.EphemeralSession && req.SessionID == ""
 	sessionCleaned := false
 	if e.diagnostics != nil && sessionID == "" {
@@ -1397,6 +1399,20 @@ func (e *CopilotEngine) retireClient(client CopilotClient) {
 	}
 }
 
+// closeCommandMockSessions closes every command-mock task session the engine
+// opened. Call it only after the engine's sessions are shut down.
+func (e *CopilotEngine) closeCommandMockSessions() {
+	e.commandMocksMu.Lock()
+	commandMockSessions := e.commandMockSessions
+	e.commandMockSessions = make(map[string]*commandmock.Session)
+	e.commandMocksMu.Unlock()
+	for _, commandSession := range commandMockSessions {
+		if _, err := commandSession.Close(); err != nil {
+			slog.Warn("failed to close command-mock task session", "error", err)
+		}
+	}
+}
+
 func (e *CopilotEngine) doShutdown(ctx context.Context) error {
 	sessions, sessionClients := func() (map[string]CopilotSession, map[string]CopilotClient) {
 		e.sessionsMu.Lock()
@@ -1436,14 +1452,10 @@ func (e *CopilotEngine) doShutdown(ctx context.Context) error {
 			shutdownErr = fmt.Errorf("failed to stop client: %w", err)
 		}
 	}
-	e.commandMocksMu.Lock()
-	commandMockSessions := e.commandMockSessions
-	e.commandMockSessions = make(map[string]*commandmock.Session)
-	e.commandMocksMu.Unlock()
-	for _, commandSession := range commandMockSessions {
-		if _, err := commandSession.Close(); err != nil {
-			slog.Warn("failed to close command-mock task session", "error", err)
-		}
+	e.closeCommandMockSessions()
+
+	if err := e.closeSandboxConfigDirs(); err != nil {
+		slog.Warn("failed to remove sandboxed session config directories", "error", err)
 	}
 
 	// remove the workspace folders - should be safe now that all the copilot sessions are shut down
@@ -1887,6 +1899,96 @@ func (e *CopilotEngine) precheckInitialWorkspace(ctx context.Context, req *Execu
 		return e.precheckFailureResponse(ctx, workspaceDir, resources, modelID, start, captureErr)
 	}
 	return nil
+}
+
+// sessionStartError reports a failed session create (resumeID empty) or
+// resume through the diagnostic operation when one is active, and otherwise
+// wraps it with a model-availability hint.
+func (e *CopilotEngine) sessionStartError(ctx context.Context, err error, code DiagnosticCode, resumeID, modelID, sessionModel string) error {
+	if op := operationFrom(ctx); op != nil {
+		op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
+		op.report(StageExecute, code, resumeID)
+		return op.err()
+	}
+	hinted := addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled())
+	if resumeID == "" {
+		return fmt.Errorf("failed to create session: %w", hinted)
+	}
+	return fmt.Errorf("failed to resume session (%s): %w", resumeID, hinted)
+}
+
+// sandboxSessionConfigDir returns the private Copilot config directory for a
+// sandboxed session: the one tracked for a resumed session, or a new one. The
+// caller owns a new directory until trackSandboxConfigDirs records it.
+// Unsandboxed sessions get no directory.
+func (e *CopilotEngine) sandboxSessionConfigDir(sessionID string, sandbox *models.SandboxConfig) (string, *evidenceJudgeDirs, error) {
+	if sandbox == nil || !sandbox.Enabled {
+		return "", nil, nil
+	}
+	if sessionID != "" {
+		e.workspacesMu.Lock()
+		tracked := e.sandboxConfigDirs[sessionID]
+		e.workspacesMu.Unlock()
+		if tracked != nil {
+			return tracked.config, nil, nil
+		}
+	}
+	dirs, err := newSandboxSessionDirs()
+	if err != nil {
+		return "", nil, fmt.Errorf("creating sandboxed session config directory: %w", err)
+	}
+	return dirs.config, dirs, nil
+}
+
+// trackSandboxConfigDirs records a new config directory against the session
+// that uses it, so resumes reuse it and Shutdown removes it, and clears the
+// caller's ownership.
+func (e *CopilotEngine) trackSandboxConfigDirs(sessionID string, dirs **evidenceJudgeDirs) {
+	if *dirs == nil || sessionID == "" {
+		return
+	}
+	e.workspacesMu.Lock()
+	if e.sandboxConfigDirs == nil {
+		e.sandboxConfigDirs = make(map[string]*evidenceJudgeDirs)
+	}
+	e.sandboxConfigDirs[sessionID] = *dirs
+	e.workspacesMu.Unlock()
+	*dirs = nil
+}
+
+// closeUntrackedSandboxConfigDirs removes a new config directory that no
+// session took ownership of.
+func closeUntrackedSandboxConfigDirs(dirs **evidenceJudgeDirs) {
+	if *dirs == nil {
+		return
+	}
+	if err := (*dirs).close(); err != nil {
+		slog.Warn("failed to remove sandboxed session config directory", "error", err)
+	}
+}
+
+// newSandboxSessionDirs creates a private, empty directory tree outside any
+// project for one sandboxed session, using the evidence judge's isolation.
+func newSandboxSessionDirs() (*evidenceJudgeDirs, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, fmt.Errorf("locating user cache directory: %w", err)
+	}
+	return createEvidenceJudgeDirs(filepath.Join(cache, "waza-sandbox-sessions"))
+}
+
+// closeSandboxConfigDirs removes every sandboxed session config directory.
+// Call it only after the engine's sessions are shut down.
+func (e *CopilotEngine) closeSandboxConfigDirs() error {
+	e.workspacesMu.Lock()
+	dirs := e.sandboxConfigDirs
+	e.sandboxConfigDirs = nil
+	e.workspacesMu.Unlock()
+	var errs []error
+	for _, d := range dirs {
+		errs = append(errs, d.close())
+	}
+	return errors.Join(errs...)
 }
 
 func (e *CopilotEngine) setupWorkspace(ctx context.Context, resources []ResourceFile, gitResources []models.GitResource, sandboxed bool) (string, []GitResource, error) {

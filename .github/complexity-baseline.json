@@ -2004,7 +2004,7 @@
     {
       "file": "internal/execution/copilot.go",
       "function": "(*CopilotEngine).execute",
-      "complexity": 137
+      "complexity": 136
     },
     {
       "file": "internal/execution/copilot.go",
@@ -2025,11 +2025,6 @@
       "file": "internal/execution/diagnostics.go",
       "function": "(*CopilotEngine).initializeDiagnostic",
       "complexity": 18
-    },
-    {
-      "file": "internal/execution/diagnostics.go",
-      "function": "(*CopilotEngine).shutdownDiagnostic",
-      "complexity": 17
     },
     {
       "file": "internal/execution/diagnostics_policy_transport_test.go",
