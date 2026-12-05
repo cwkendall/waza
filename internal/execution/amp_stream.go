@@ -30,6 +30,9 @@ type ampStreamResult struct {
 	DurationMs       int64
 	ToolCalls        []models.ToolCall
 	SkillInvocations []SkillInvocation
+	// Events mirrors assistant text and tool calls as SDK session events, so
+	// results carry the same transcript and tool_events as Copilot runs.
+	Events []copilot.SessionEvent
 	// Usage is nil when no assistant usage and no result turn count was observed.
 	Usage *models.UsageStats
 }
@@ -165,6 +168,9 @@ func applyAmpAssistant(message *ampMessage, result *ampStreamResult, usage **mod
 		(*usage).CacheWriteTokens += u.CacheCreationInputTokens
 	}
 	for _, block := range message.Content {
+		if block.Type == "text" && block.Text != "" {
+			result.Events = append(result.Events, copilot.SessionEvent{Data: &copilot.AssistantMessageData{Content: block.Text}})
+		}
 		if block.Type != "tool_use" || block.Name == "" {
 			continue
 		}
@@ -175,9 +181,10 @@ func applyAmpAssistant(message *ampMessage, result *ampStreamResult, usage **mod
 	}
 }
 
-// recordAmpToolUse records a tool call and, for the skill tool, a skill
-// invocation.
+// recordAmpToolUse records a tool call and its start event and, for the skill
+// tool, a skill invocation.
 func recordAmpToolUse(block ampContentBlock, result *ampStreamResult, toolIndex map[string]int) {
+	result.Events = append(result.Events, copilot.SessionEvent{Data: &copilot.ToolExecutionStartData{ToolCallID: block.ID, ToolName: block.Name, Arguments: block.Input}})
 	call := models.ToolCall{ID: block.ID, Name: block.Name}
 	if block.Input != nil {
 		// Unknown keys land in Arguments.Extra, so argument matchers
@@ -207,6 +214,7 @@ func applyAmpToolResults(message *ampMessage, result *ampStreamResult, toolIndex
 		}
 		result.ToolCalls[i].Success = !block.IsError
 		result.ToolCalls[i].Result = &copilot.ToolExecutionCompleteResult{Content: ampToolResultText(block.Content)}
+		result.Events = append(result.Events, copilot.SessionEvent{Data: &copilot.ToolExecutionCompleteData{ToolCallID: block.ToolUseID, Success: !block.IsError, Result: result.ToolCalls[i].Result}})
 	}
 }
 

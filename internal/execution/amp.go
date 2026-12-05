@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/microsoft/waza/internal/agentevent"
+	"github.com/microsoft/waza/internal/copilotevents"
 	"github.com/microsoft/waza/internal/models"
 )
 
@@ -439,7 +440,7 @@ func ampResponse(req *ExecutionRequest, run *ampRun, errMsg string, start time.T
 
 	resp := &ExecutionResponse{
 		FinalOutput:        finalOutput,
-		Events:             []agentevent.Event{},
+		Events:             append([]agentevent.Event{}, copilotevents.FromSDK(stream.Events)...),
 		ModelID:            observedModel,
 		SkillInvocations:   stream.SkillInvocations,
 		DurationMs:         durationMs,

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/microsoft/waza/internal/copilotevents"
 	"github.com/microsoft/waza/internal/models"
 )
 
@@ -285,6 +286,19 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	assert.True(t, resp.ExecutionSucceeded)
 	assert.Empty(t, resp.ErrorMsg)
 	assert.Equal(t, "DONE", resp.FinalOutput)
+
+	// Tool calls and their outputs reach the result's transcript and tool_events.
+	var started, completed []string
+	for _, event := range copilotevents.ToSDK(resp.Events) {
+		if start, ok := copilotevents.ToolStart(event); ok {
+			started = append(started, start.ToolName)
+		}
+		if done, ok := copilotevents.ToolComplete(event); ok && done.Result != nil {
+			completed = append(completed, done.ToolCallID+"="+done.Result.Content)
+		}
+	}
+	assert.Equal(t, []string{"skill", "shell_command", "create_file"}, started)
+	assert.Contains(t, completed, `TU-2={"output":"no such file","exitCode":1}`)
 	assert.Equal(t, "anthropic/test-model", resp.ModelID, "model comes from init.agent_mode")
 	assert.Equal(t, "T-success", resp.SessionID)
 	assert.Equal(t, int64(4321), resp.DurationMs)
