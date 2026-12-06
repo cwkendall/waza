@@ -356,7 +356,7 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &settings))
 	require.NoError(t, json.Unmarshal([]byte(`{"amp.mcpPermissions":[{"matches":{"command":"*"},"action":"reject"},{"matches":{"url":"*"},"action":"reject"}],
 		"amp.skills.disableGlobalAgentsSkills":true,"amp.skills.disableClaudeCodeSkills":true,
-		"amp.tools.disable":["app_store_connect*","connect_*","artifact","ask_user_choice","code_exec","create_thread","load_prompt","mac_sidecar","manage_amp","painter","read_thread","read_web_page","send_thread_message","set_thread_status","swap_orb","Task","subagent_stop","tool_search","wait_for_threads","web_search","view_media"],
+		"amp.tools.disable":["app_store_connect*","connect_*","artifact","ask_user_choice","code_exec","create_thread","load_prompt","mac_*","manage_amp","painter","read_thread","read_web_page","send_thread_message","set_thread_status","swap_orb","Task","subagent_stop","tool_search","wait_for_threads","web_search","view_media"],
 		"amp.notifications.enabled":false,"amp.updates.mode":"disabled"}`), &want))
 	assert.Equal(t, want, settings)
 
