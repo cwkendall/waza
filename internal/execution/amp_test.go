@@ -414,6 +414,39 @@ func TestAmpEngine_MissingSkillFailsBeforeLaunch(t *testing.T) {
 	assert.False(t, fake.invoked())
 }
 
+func TestAmpEngine_InstallsEveryRequiredSkill(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	skillRoot := t.TempDir()
+	writeSkill(t, skillRoot, "author")
+	writeSkill(t, skillRoot, "reviewer")
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{
+		Message: "x", SkillName: "author", RequiredSkills: []string{"author", "reviewer"},
+		SkillPaths: []string{skillRoot}, SourceDir: t.TempDir(),
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Success, resp.ErrorMsg)
+
+	for _, name := range []string{"author", "reviewer"} {
+		assert.FileExists(t, filepath.Join(fake.cwd(t), ".agents", "skills", name, "SKILL.md"))
+	}
+}
+
+func TestAmpEngine_MissingRequiredSkillFailsBeforeLaunch(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	skillRoot := t.TempDir()
+	writeSkill(t, skillRoot, "author")
+	engine := startAmpEngine(t, "anthropic/m")
+
+	_, err := engine.Execute(context.Background(), &ExecutionRequest{
+		Message: "x", SkillName: "author", RequiredSkills: []string{"absent-reviewer"},
+		SkillPaths: []string{skillRoot}, SourceDir: t.TempDir(),
+	})
+	require.ErrorContains(t, err, `skill "absent-reviewer" not found`)
+	assert.False(t, fake.invoked())
+}
+
 func TestAmpEngine_IsErrorResultWithExitOne(t *testing.T) {
 	newFakeAmp(t, "fail", ampFailureStream)
 	engine := startAmpEngine(t, "anthropic/m")

@@ -100,6 +100,10 @@ type ExecutionRequest struct {
 	SourceDir  string   // used when looking for workspace items via relative path, like skills.
 	SkillPaths []string // Directories to search for skills
 	NoSkills   bool     // When true, skip all skill loading
+	// RequiredSkills lists the eval's config.required_skills. Engines that
+	// stage skills explicitly (currently AmpEngine) install them alongside
+	// SkillName. Omitted when empty so frozen request bytes still match.
+	RequiredSkills []string `json:"RequiredSkills,omitempty"`
 	// SuppressSkillBody prevents full target skill content from being appended
 	// while still allowing skill discovery and compact summaries.
 	SuppressSkillBody bool

@@ -501,7 +501,7 @@ func (e *AmpEngine) setupWorkspace(ctx context.Context, req *ExecutionRequest) (
 	return dir, nil
 }
 
-// installAmpSkills copies the target skill into
+// installAmpSkills copies the target skill and every required skill into
 // <workingDir>/.agents/skills/<name>/ where Amp discovers it natively. Skill
 // directories are resolved from the same discovery roots as the Copilot engine
 // (the source directory followed by the request skill paths).
@@ -510,6 +510,7 @@ func installAmpSkills(workingDir string, req *ExecutionRequest) ([]string, error
 	if strings.TrimSpace(req.SkillName) != "" {
 		names = append(names, req.SkillName)
 	}
+	names = append(names, req.RequiredSkills...)
 	if len(names) == 0 {
 		return nil, nil
 	}
