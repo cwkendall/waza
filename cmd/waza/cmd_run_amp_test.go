@@ -19,7 +19,7 @@ import (
 // fakeAmpRunScript appends one line per trial turn recording the requested
 // model and whether the target skill was installed, creates output.txt only
 // when the skill is installed, and replays a synthetic Amp stream. Thread
-// archive calls made at engine shutdown are accepted and not recorded.
+// archive calls made when each trial ends are accepted and not recorded.
 const fakeAmpRunScript = `#!/bin/sh
 case " $* " in
   *" threads archive "*) exit 0 ;;

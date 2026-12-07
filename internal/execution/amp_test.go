@@ -112,7 +112,10 @@ func TestParseAmpStream_AcceptsCRLFAndMissingFinalNewline(t *testing.T) {
 const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
 case " $* " in
-  *" threads archive "*) echo "$*" >> "$log.archive"; exit 0 ;;
+  *" threads archive "*)
+    sleep "${FAKE_AMP_ARCHIVE_SECONDS:-0}"; echo "$*" >> "$log.archive"
+    if [ -n "$FAKE_AMP_ARCHIVE_STDERR" ]; then printf '%s\n' "$FAKE_AMP_ARCHIVE_STDERR" >&2; exit 1; fi
+    exit 0 ;;
 esac
 echo x >> "$log.launches"
 if [ "$(wc -l < "$log.launches")" -le "${FAKE_AMP_RESETS:-0}" ]; then
@@ -295,7 +298,7 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	args := fake.args(t)
 	assert.Contains(t, args, "--stream-json")
 	assert.Contains(t, args, "--no-archive-after-execute", "the thread stays open for follow-up turns")
-	assert.Nil(t, fake.archiveCalls(), "threads are archived when the eval ends, not per turn")
+	assert.Nil(t, fake.archiveCalls(), "a turn leaves the thread open; the trial archives it after its last turn")
 	model, ok := flagValue(args, "-m")
 	require.True(t, ok)
 	assert.Equal(t, "anthropic/claude-haiku-5-5", model, "request model overrides engine default")
@@ -335,10 +338,7 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	assert.NoFileExists(t, settingsPath)
 	require.NoError(t, engine.Shutdown(context.Background()), "shutdown is idempotent")
 
-	require.NoError(t, engine.Shutdown(context.Background()))
-	calls := fake.archiveCalls()
-	require.Len(t, calls, 1)
-	assert.True(t, strings.HasSuffix(calls[0], "threads archive T-success"), calls[0])
+	assert.Nil(t, fake.archiveCalls(), "shutdown archives nothing")
 }
 
 func TestAmpEngine_BaselineRunHasNoSkill(t *testing.T) {
@@ -485,6 +485,54 @@ func TestAmpEngine_FirstEventTimeoutDisarmedByInit(t *testing.T) {
 	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x", FirstEventTimeout: 5 * time.Second})
 	require.NoError(t, err)
 	assert.True(t, resp.Success, resp.ErrorMsg)
+}
+
+func TestAmpEngine_FinishTrialArchivesThreadAfterLastTurn(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	engine := startAmpEngine(t, "anthropic/m")
+	first, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	_, err = engine.Execute(context.Background(), &ExecutionRequest{Message: "more", SessionID: first.SessionID, WorkspaceDir: first.WorkspaceDir})
+	require.NoError(t, err)
+	assert.Nil(t, fake.archiveCalls(), "the thread stays open between turns")
+
+	// A canceled trial context still archives: killed trials leave threads too.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	engine.FinishTrial(canceled, first.SessionID)
+	calls := fake.archiveCalls()
+	require.Len(t, calls, 1, "the archive completes before FinishTrial returns")
+	assert.True(t, strings.HasSuffix(calls[0], "threads archive T-success"), calls[0])
+}
+
+func TestAmpEngine_FinishTrialLogsFailedArchive(t *testing.T) {
+	newFakeAmp(t, "success", ampSuccessStream)
+	t.Setenv("FAKE_AMP_ARCHIVE_STDERR", "  thread not found  ")
+	var log bytes.Buffer
+	oldLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLog) })
+	engine := startAmpEngine(t, "anthropic/m")
+
+	engine.FinishTrial(context.Background(), "T-missing")
+	assert.Contains(t, log.String(), "level=WARN")
+	assert.Contains(t, log.String(), "thread=T-missing")
+	assert.Contains(t, log.String(), `stderr="thread not found"`, "stderr is logged, trimmed")
+}
+
+func TestAmpEngine_ShutdownRunsNoArchive(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	t.Setenv("FAKE_AMP_ARCHIVE_SECONDS", "20")
+	engine := startAmpEngine(t, "anthropic/default-model")
+	for range 3 {
+		_, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+		require.NoError(t, err)
+	}
+
+	start := time.Now()
+	require.NoError(t, ShutdownBounded(context.Background(), engine, DefaultShutdownGrace, 30*time.Second))
+	assert.Less(t, time.Since(start), 5*time.Second, "shutdown must not wait on archives")
+	assert.Nil(t, fake.archiveCalls())
 }
 
 func TestAmpEngine_RequiresInitialize(t *testing.T) {

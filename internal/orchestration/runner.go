@@ -1653,6 +1653,14 @@ func finalizeAttemptUserInput(userInput *execution.UserInputScript, resp *execut
 	return finishErr
 }
 
+// finishTrial lets an engine that implements execution.TrialFinisher release
+// the session that the first turn of an attempt started.
+func (r *EvalRunner) finishTrial(ctx context.Context, resp *execution.ExecutionResponse) {
+	if finisher, ok := r.engine.(execution.TrialFinisher); ok && resp != nil && resp.SessionID != "" {
+		finisher.FinishTrial(ctx, resp.SessionID)
+	}
+}
+
 func (r *EvalRunner) executeAttemptWithRequest(ctx context.Context, tc *models.TestCase, runNum, attempt int, prepared *execution.ExecutionRequest, controlled bool) attemptResult {
 	if r.capturePairwiseBaseline {
 		if _, ok := r.pairwiseTaskIDs[tc.TestID]; ok {
@@ -1812,6 +1820,8 @@ func (r *EvalRunner) executeAttemptWithRequest(ctx context.Context, tc *models.T
 		Number: 1, Trial: runNum, Kind: "initial",
 		Model: r.cfg.Spec().Config.ModelID, Prompt: req.Message,
 	})
+	// Follow-up turns continue this session; finish it once the attempt ends.
+	defer r.finishTrial(ctx, resp)
 	if resp != nil && captureHasExecutionFailure(resp, err) {
 		additionalInfrastructureFailure = true
 	}

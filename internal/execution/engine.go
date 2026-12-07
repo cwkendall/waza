@@ -287,6 +287,12 @@ type CommandMockFinalizer interface {
 	FinalizeCommandMocks(workspace string) ([]models.CommandInvocation, error)
 }
 
+// TrialFinisher is implemented by engines that release a trial's agent session
+// once its final turn is done, inside the trial rather than at Shutdown.
+type TrialFinisher interface {
+	FinishTrial(ctx context.Context, sessionID string)
+}
+
 // ExtractMessages gets all non-empty assistant messages from events.
 //
 // Copilot SDK events are unwrapped through [copilotevents.AsSDKEvent] so the

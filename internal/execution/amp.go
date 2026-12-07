@@ -58,13 +58,12 @@ type AmpEngine struct {
 	workspaces    []string
 	gitResources  []GitResource
 	usage         map[string]*models.UsageStats
-	threads       map[string]struct{} // created by trials; archived at Shutdown
 }
 
 // NewAmpEngine creates an Amp engine. defaultModelID is used when a request
 // has no ModelID; when both are empty, Execute fails.
 func NewAmpEngine(defaultModelID string) *AmpEngine {
-	return &AmpEngine{defaultModelID: defaultModelID, usage: map[string]*models.UsageStats{}, threads: map[string]struct{}{}}
+	return &AmpEngine{defaultModelID: defaultModelID, usage: map[string]*models.UsageStats{}}
 }
 
 // SetKeepWorkspace enables or disables workspace preservation on shutdown.
@@ -165,11 +164,6 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 	if err != nil {
 		return nil, err
 	}
-	if run.stream.SessionID != "" {
-		e.mu.Lock()
-		e.threads[run.stream.SessionID] = struct{}{}
-		e.mu.Unlock()
-	}
 	resp := ampResponse(req, run, errMsg, start, modelID, workspaceDir)
 	resp.StartRetries = retries
 	if run.stream.SessionID != "" && run.stream.Usage != nil {
@@ -235,8 +229,8 @@ func (e *AmpEngine) ampWorkspace(ctx context.Context, req *ExecutionRequest) (wo
 // ampArgs returns the amp CLI arguments. A first turn installs the request's
 // skills and starts a thread; a follow-up turn continues the trial's thread.
 func ampArgs(req *ExecutionRequest, settingsPath, workingDir, modelID string) ([]string, error) {
-	// Threads stay open between turns and are archived at Shutdown, once the
-	// eval is complete. A follow-up turn continues the trial's thread with the
+	// Threads stay open between turns; FinishTrial archives them after the
+	// trial's last turn. A follow-up turn continues the trial's thread with the
 	// reply only; the skills installed by the first turn are still in place.
 	var args []string
 	if req.SessionID != "" {
@@ -624,10 +618,6 @@ func (e *AmpEngine) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	e.shutdown = true
-	for id := range e.threads {
-		archiveAmpThread(e.cliPath, e.settingsPath, id)
-	}
-	e.threads = nil
 	var errs []error
 	for _, gr := range e.gitResources {
 		if err := gr.Cleanup(ctx); err != nil {
@@ -652,6 +642,17 @@ func (e *AmpEngine) Shutdown(ctx context.Context) error {
 		e.settingsDir = ""
 	}
 	return errors.Join(errs...)
+}
+
+// FinishTrial archives a trial's thread after its last turn. It runs inside the
+// trial, so Shutdown archives nothing and stays within its deadline.
+func (e *AmpEngine) FinishTrial(ctx context.Context, sessionID string) {
+	e.mu.Lock()
+	ready, cliPath, settingsPath := e.initialized && !e.shutdown, e.cliPath, e.settingsPath
+	e.mu.Unlock()
+	if ready {
+		archiveAmpThread(ctx, cliPath, settingsPath, sessionID)
+	}
 }
 
 // SessionUsage returns the usage observed for an Amp thread, or nil.
@@ -684,12 +685,18 @@ func (t *tailBuffer) String() string {
 	return t.buf.String()
 }
 
-// archiveAmpThread archives one trial thread. Best effort: a failure leaves one
-// unarchived thread and does not change any trial outcome.
-func archiveAmpThread(cliPath, settingsPath, threadID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+// archiveAmpThread archives one trial thread. Best effort: a failure is logged,
+// leaves one unarchived thread and does not change any trial outcome. It runs
+// even when the trial was canceled, because killed trials leave threads too.
+func archiveAmpThread(parent context.Context, cliPath, settingsPath, threadID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliPath, "--settings-file", settingsPath, "threads", "archive", threadID)
 	cmd.Env = os.Environ()
-	_ = cmd.Run()
+	stderr := &tailBuffer{limit: ampStderrTailBytes}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		slog.WarnContext(ctx, "failed to archive amp trial thread", "thread", threadID, "error", err,
+			"stderr", strings.TrimSpace(stderr.String()))
+	}
 }
