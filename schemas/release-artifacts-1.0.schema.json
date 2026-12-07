@@ -1164,6 +1164,9 @@
         "session_id": {
           "type": "string"
         },
+        "start_retries": {
+          "type": "integer"
+        },
         "tool_call_count": {
           "type": "integer"
         },

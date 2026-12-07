@@ -3445,6 +3445,7 @@ func (r *EvalRunner) buildSessionDigest(resp *execution.ExecutionResponse) model
 		Errors:         []string{},
 		Usage:          resp.Usage,
 		SessionID:      resp.SessionID,
+		StartRetries:   resp.StartRetries,
 		ToolPolicyMode: resp.ToolPolicyMode,
 	}
 	for _, d := range resp.ToolPolicyDenials {

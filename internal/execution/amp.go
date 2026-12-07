@@ -37,6 +37,12 @@ var errAmpFirstEventTimeout = errors.New("no amp init event within first-event t
 
 const ampStderrTailBytes = 2048
 
+// ampStartRetryDelays are the waits before each retry of a run whose amp
+// process failed before any thread existed. Together (about 14 minutes) they
+// ride out a transport outage of 10 to 20 minutes, such as bursts of
+// ECONNRESET. Tune the schedule here; its length is the retry count.
+var ampStartRetryDelays = []time.Duration{15 * time.Second, 60 * time.Second, 180 * time.Second, 300 * time.Second, 300 * time.Second}
+
 // AmpEngine runs each request as one `amp -x --stream-json` process in a fresh
 // workspace outside any Git repository. It never selects a model automatically.
 type AmpEngine struct {
@@ -157,11 +163,12 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 		return nil, err
 	}
 
-	run, err := runAmp(ctx, req, cliPath, workingDir, args)
+	run, errMsg, retries, err := runAmpWithStartRetries(ctx, req, cliPath, workingDir, args)
 	if err != nil {
 		return nil, err
 	}
-	resp := ampResponse(req, run, ampRunErrorMessage(ctx, req, run), start, modelID, workspaceDir)
+	resp := ampResponse(req, run, errMsg, start, modelID, workspaceDir)
+	resp.StartRetries = retries
 	if run.stream.SessionID != "" && run.stream.Usage != nil {
 		e.mu.Lock()
 		e.usage[run.stream.SessionID] = cloneUsage(run.stream.Usage)
@@ -294,6 +301,42 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, workingDir stri
 	killAmpProcessGroup(cmd)
 	run.cause = context.Cause(runCtx)
 	return run, nil
+}
+
+// runAmpWithStartRetries runs amp and returns the run, its error message ("" on
+// success) and how many start retries it took. Only a run that failed before
+// any thread existed is retried: nothing was submitted to a model. A run that
+// produced a thread ID, any event or any usage is never retried. The last
+// failure is returned when retries run out or the trial context ends during a
+// wait.
+func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, workingDir string, args []string) (*ampRun, string, int, error) {
+	for retries := 0; ; retries++ {
+		run, err := runAmp(ctx, req, cliPath, workingDir, args)
+		if err != nil {
+			return nil, "", retries, err
+		}
+		errMsg := ampRunErrorMessage(ctx, req, run)
+		if errMsg == "" || retries == len(ampStartRetryDelays) || !ampFailedBeforeSession(run) {
+			return run, errMsg, retries, nil
+		}
+		delay := ampStartRetryDelays[retries]
+		slog.WarnContext(ctx, "retrying amp trial start that failed before any session existed",
+			"at", time.Now().UTC().Format(time.RFC3339), "retry", retries+1, "of", len(ampStartRetryDelays),
+			"delay", delay, "error", errMsg)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return run, errMsg, retries, nil
+		case <-timer.C:
+		}
+	}
+}
+
+// ampFailedBeforeSession reports whether amp exited with an error, by itself,
+// before writing a single stream line: no thread ID, no event and no usage.
+func ampFailedBeforeSession(run *ampRun) bool {
+	return run.waitErr != nil && run.parseErr == nil && run.cause == nil && run.stream.Lines == 0
 }
 
 // ampProgressCallbacks disarms the first-event watchdog on init and reports

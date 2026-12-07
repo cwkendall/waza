@@ -420,6 +420,7 @@ func TestBuildGraderContextAndScoreHelpers(t *testing.T) {
 		DurationMs:   42,
 		WorkspaceDir: "/tmp/workspace",
 		SessionID:    "session-1",
+		StartRetries: 2,
 		SkillInvocations: []execution.SkillInvocation{
 			{Name: "azure-prepare", Path: "/skills/azure-prepare/SKILL.md"},
 		},
@@ -444,6 +445,7 @@ func TestBuildGraderContextAndScoreHelpers(t *testing.T) {
 	assert.Equal(t, 1, digest.Usage.Turns)
 	assert.Equal(t, 2, digest.ToolCallCount)
 	assert.Equal(t, []string{"bash", "view"}, digest.ToolsUsed)
+	assert.Equal(t, 2, digest.StartRetries, "start retries are disclosed in the trial result")
 
 	transcript := runner.buildTranscript(resp)
 	require.Len(t, transcript, 1)

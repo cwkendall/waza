@@ -1,8 +1,10 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -105,9 +107,14 @@ func TestParseAmpStream_AcceptsCRLFAndMissingFinalNewline(t *testing.T) {
 }
 
 // fakeAmpScript records its argv (NUL separated), working directory and child
-// PID next to FAKE_AMP_LOG, then behaves according to FAKE_AMP_MODE.
+// PID next to FAKE_AMP_LOG, then behaves according to FAKE_AMP_MODE. Its first
+// FAKE_AMP_RESETS launches fail with ECONNRESET before writing any line.
 const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
+echo x >> "$log.launches"
+if [ "$(wc -l < "$log.launches")" -le "${FAKE_AMP_RESETS:-0}" ]; then
+  echo "Error: TypeError: ECONNRESET: The socket connection was closed unexpectedly." >&2; exit 1
+fi
 pwd -P > "$log.cwd"
 : > "$log.args"
 for a in "$@"; do printf '%s\0' "$a" >> "$log.args"; done
@@ -165,6 +172,36 @@ func (f *fakeAmp) args(t *testing.T) []string {
 	raw, err := os.ReadFile(f.log + ".args")
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+}
+
+// launches counts amp runs.
+func (f *fakeAmp) launches() int {
+	raw, err := os.ReadFile(f.log + ".launches")
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(raw), "\n")
+}
+
+// fastAmpRetries shortens the start retry waits for one test.
+func fastAmpRetries(t *testing.T) {
+	t.Helper()
+	oldStart := ampStartRetryDelays
+	ampStartRetryDelays = make([]time.Duration, len(oldStart))
+	for i := range ampStartRetryDelays {
+		ampStartRetryDelays[i] = time.Millisecond
+	}
+	t.Cleanup(func() { ampStartRetryDelays = oldStart })
+}
+
+// captureSlog sends the default logger to a buffer for one test.
+func captureSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var log bytes.Buffer
+	oldLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLog) })
+	return &log
 }
 
 func (f *fakeAmp) cwd(t *testing.T) string {
@@ -441,4 +478,68 @@ func TestAmpEngine_InitializeFailsWithoutCLI(t *testing.T) {
 	t.Setenv(AmpCLIPathEnv, filepath.Join(t.TempDir(), "missing-amp"))
 	err := NewAmpEngine("anthropic/m").Initialize(context.Background())
 	require.ErrorContains(t, err, "resolving Amp CLI")
+}
+
+func TestAmpEngine_RetriesStartThatFailedBeforeAnySession(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	fastAmpRetries(t)
+	t.Setenv("FAKE_AMP_RESETS", "2")
+	log := captureSlog(t)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	assert.True(t, resp.Success, resp.ErrorMsg)
+	assert.Equal(t, "T-success", resp.SessionID)
+	assert.Equal(t, 2, resp.StartRetries)
+	assert.Equal(t, 3, fake.launches())
+	assert.Equal(t, 2, strings.Count(log.String(), "retrying amp trial start"), log.String())
+	assert.Regexp(t, `at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z retry=1 of=5`, log.String())
+	assert.Contains(t, log.String(), "ECONNRESET")
+}
+
+func TestAmpEngine_NoStartRetryOnceASessionExisted(t *testing.T) {
+	fake := newFakeAmp(t, "fail", ampInitOnlyStream)
+	fastAmpRetries(t)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	assert.False(t, resp.ExecutionSucceeded)
+	assert.Equal(t, "T-hang", resp.SessionID)
+	assert.Contains(t, resp.ErrorMsg, "amp CLI exited with error: exit status 1")
+	assert.Equal(t, 0, resp.StartRetries)
+	assert.Equal(t, 1, fake.launches(), "a run that reached a thread is never relaunched")
+}
+
+func TestAmpEngine_StartRetriesExhaustedIsEngineError(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	fastAmpRetries(t)
+	t.Setenv("FAKE_AMP_RESETS", "10")
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	assert.False(t, resp.Success)
+	assert.False(t, resp.ExecutionSucceeded)
+	assert.Equal(t, "amp CLI exited with error: exit status 1: Error: TypeError: ECONNRESET: The socket connection was closed unexpectedly.", resp.ErrorMsg)
+	assert.Empty(t, resp.SessionID)
+	assert.Equal(t, 5, resp.StartRetries)
+	assert.Equal(t, 6, fake.launches())
+}
+
+func TestAmpEngine_StartRetryStopsWhenTrialEnds(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	t.Setenv("FAKE_AMP_RESETS", "10")
+	engine := startAmpEngine(t, "anthropic/m")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	resp, err := engine.Execute(ctx, &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 10*time.Second, "the 15 s wait yields to the trial deadline")
+	assert.Contains(t, resp.ErrorMsg, "ECONNRESET", "the last start failure is reported")
+	assert.Equal(t, 0, resp.StartRetries)
+	assert.Equal(t, 1, fake.launches())
 }

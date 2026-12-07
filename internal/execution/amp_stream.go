@@ -18,6 +18,8 @@ import (
 // Fields are populated only from lines that were actually observed; a run
 // that never emitted a result line has HasResult false.
 type ampStreamResult struct {
+	// Lines counts the output lines read, including blank and unknown ones.
+	Lines            int
 	HasInit          bool
 	SessionID        string
 	Model            string
@@ -90,6 +92,7 @@ func parseAmpStream(r io.Reader, callbacks ampStreamCallbacks) (*ampStreamResult
 		raw, readErr := reader.ReadBytes('\n')
 		if len(raw) > 0 {
 			lineNumber++
+			result.Lines = lineNumber
 			if err := applyAmpStreamLine(raw, lineNumber, result, &usage, toolIndex, callbacks); err != nil {
 				result.Usage = usage
 				return result, err

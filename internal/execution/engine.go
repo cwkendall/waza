@@ -218,7 +218,10 @@ type ExecutionResponse struct {
 	AdditionalInfrastructureFailure bool `json:"-"`
 	JudgeFiles                      *models.JudgeFileCapture
 	SessionID                       string // Copilot session ID
-	Usage                           *models.UsageStats
+	// StartRetries counts relaunches of a first turn that failed before any
+	// session existed (currently AmpEngine only). Omitted when zero.
+	StartRetries int `json:"StartRetries,omitempty"`
+	Usage        *models.UsageStats
 	// UsageIsCumulative distinguishes a session snapshot from per-execution
 	// usage. Engines that report per-turn usage leave this false.
 	UsageIsCumulative bool
