@@ -43,6 +43,9 @@ const ampStderrTailBytes = 2048
 // ECONNRESET. Tune the schedule here; its length is the retry count.
 var ampStartRetryDelays = []time.Duration{15 * time.Second, 60 * time.Second, 180 * time.Second, 300 * time.Second, 300 * time.Second}
 
+// ampArchiveRetryDelay is the wait before the single retry of a failed archive.
+var ampArchiveRetryDelay = 5 * time.Second
+
 // AmpEngine runs each request as one `amp -x --stream-json` process in a fresh
 // workspace outside any Git repository. It never selects a model automatically.
 type AmpEngine struct {
@@ -685,10 +688,27 @@ func (t *tailBuffer) String() string {
 	return t.buf.String()
 }
 
-// archiveAmpThread archives one trial thread. Best effort: a failure is logged,
-// leaves one unarchived thread and does not change any trial outcome. It runs
-// even when the trial was canceled, because killed trials leave threads too.
+// archiveAmpThread archives one trial thread, retrying a failure once after a
+// short wait because archiving is idempotent. Best effort: a residual failure
+// is logged, leaves one unarchived thread and does not change any trial
+// outcome. It runs even when the trial was canceled, because killed trials
+// leave threads too.
 func archiveAmpThread(parent context.Context, cliPath, settingsPath, threadID string) {
+	stderr, err := runAmpArchive(parent, cliPath, settingsPath, threadID)
+	if err == nil {
+		return
+	}
+	slog.WarnContext(parent, "retrying amp trial thread archive", "at", time.Now().UTC().Format(time.RFC3339),
+		"thread", threadID, "delay", ampArchiveRetryDelay, "error", err, "stderr", stderr)
+	time.Sleep(ampArchiveRetryDelay)
+	if stderr, err := runAmpArchive(parent, cliPath, settingsPath, threadID); err != nil {
+		slog.WarnContext(parent, "failed to archive amp trial thread", "thread", threadID, "error", err, "stderr", stderr)
+	}
+}
+
+// runAmpArchive runs one `amp threads archive` call and returns its trimmed
+// stderr tail.
+func runAmpArchive(parent context.Context, cliPath, settingsPath, threadID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliPath, "--settings-file", settingsPath, "threads", "archive", threadID)
@@ -698,8 +718,6 @@ func archiveAmpThread(parent context.Context, cliPath, settingsPath, threadID st
 	cmd.Env = os.Environ()
 	stderr := &tailBuffer{limit: ampStderrTailBytes}
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		slog.WarnContext(ctx, "failed to archive amp trial thread", "thread", threadID, "error", err,
-			"stderr", strings.TrimSpace(stderr.String()))
-	}
+	err := cmd.Run()
+	return strings.TrimSpace(stderr.String()), err
 }

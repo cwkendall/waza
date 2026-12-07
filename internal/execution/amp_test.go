@@ -113,7 +113,10 @@ const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
 case " $* " in
   *" threads archive "*)
-    sleep "${FAKE_AMP_ARCHIVE_SECONDS:-0}"; echo "$*" >> "$log.archive"; pwd -P > "$log.archive-cwd"
+    sleep "${FAKE_AMP_ARCHIVE_SECONDS:-0}"
+    echo x >> "$log.archive-attempts"
+    if [ "$(wc -l < "$log.archive-attempts")" -le "${FAKE_AMP_ARCHIVE_FAILURES:-0}" ]; then echo "ECONNRESET" >&2; exit 1; fi
+    echo "$*" >> "$log.archive"; pwd -P > "$log.archive-cwd"
     if [ -n "$FAKE_AMP_ARCHIVE_STDERR" ]; then printf '%s\n' "$FAKE_AMP_ARCHIVE_STDERR" >&2; exit 1; fi
     exit 0 ;;
 esac
@@ -198,15 +201,16 @@ func (f *fakeAmp) launches() int {
 	return strings.Count(string(raw), "\n")
 }
 
-// fastAmpRetries shortens the start retry waits for one test.
+// fastAmpRetries shortens the retry waits for one test.
 func fastAmpRetries(t *testing.T) {
 	t.Helper()
-	oldStart := ampStartRetryDelays
+	oldStart, oldArchive := ampStartRetryDelays, ampArchiveRetryDelay
 	ampStartRetryDelays = make([]time.Duration, len(oldStart))
 	for i := range ampStartRetryDelays {
 		ampStartRetryDelays[i] = time.Millisecond
 	}
-	t.Cleanup(func() { ampStartRetryDelays = oldStart })
+	ampArchiveRetryDelay = time.Millisecond
+	t.Cleanup(func() { ampStartRetryDelays, ampArchiveRetryDelay = oldStart, oldArchive })
 }
 
 // captureSlog sends the default logger to a buffer for one test.
@@ -514,11 +518,9 @@ func TestAmpEngine_FinishTrialArchivesThreadAfterLastTurn(t *testing.T) {
 
 func TestAmpEngine_FinishTrialLogsFailedArchive(t *testing.T) {
 	newFakeAmp(t, "success", ampSuccessStream)
+	fastAmpRetries(t)
 	t.Setenv("FAKE_AMP_ARCHIVE_STDERR", "  thread not found  ")
-	var log bytes.Buffer
-	oldLog := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLog) })
+	log := captureSlog(t)
 	engine := startAmpEngine(t, "anthropic/m")
 
 	engine.FinishTrial(context.Background(), "T-missing")
@@ -658,4 +660,18 @@ func TestAmpEngine_FollowUpContinuesTheThread(t *testing.T) {
 	assert.Equal(t, "Here is the detail you asked for.", message, "a follow-up sends the reply only, not the skill again")
 	assert.Contains(t, args, "--no-archive-after-execute")
 	assert.Equal(t, first.WorkspaceDir, fake.cwd(t), "the follow-up runs in the trial's workspace")
+}
+
+func TestAmpEngine_FinishTrialRetriesFailedArchiveOnce(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	fastAmpRetries(t)
+	t.Setenv("FAKE_AMP_ARCHIVE_FAILURES", "1")
+	log := captureSlog(t)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	engine.FinishTrial(context.Background(), "T-success")
+	assert.Len(t, fake.archiveCalls(), 1, "the retry archived the thread")
+	assert.Contains(t, log.String(), "retrying amp trial thread archive")
+	assert.Contains(t, log.String(), "stderr=ECONNRESET")
+	assert.NotContains(t, log.String(), "failed to archive")
 }
