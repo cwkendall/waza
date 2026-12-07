@@ -16,14 +16,18 @@ import (
 	"github.com/microsoft/waza/internal/models"
 )
 
-// fakeAmpRunScript appends one line per invocation recording the requested
+// fakeAmpRunScript appends one line per trial turn recording the requested
 // model and whether the target skill was installed, creates output.txt only
-// when the skill is installed, and replays a synthetic Amp stream.
+// when the skill is installed, and replays a synthetic Amp stream. Thread
+// archive calls made at engine shutdown are accepted and not recorded.
 const fakeAmpRunScript = `#!/bin/sh
+case " $* " in
+  *" threads archive "*) exit 0 ;;
+esac
 model=""
 prev=""
 for a in "$@"; do
-  if [ "$prev" = "--model" ]; then model="$a"; fi
+  if [ "$prev" = "-m" ]; then model="$a"; fi
   prev="$a"
 done
 if [ -f .agents/skills/amp-skill/SKILL.md ]; then skill=present; else skill=absent; fi

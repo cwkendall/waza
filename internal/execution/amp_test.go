@@ -111,6 +111,9 @@ func TestParseAmpStream_AcceptsCRLFAndMissingFinalNewline(t *testing.T) {
 // FAKE_AMP_RESETS launches fail with ECONNRESET before writing any line.
 const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
+case " $* " in
+  *" threads archive "*) echo "$*" >> "$log.archive"; exit 0 ;;
+esac
 echo x >> "$log.launches"
 if [ "$(wc -l < "$log.launches")" -le "${FAKE_AMP_RESETS:-0}" ]; then
   echo "Error: TypeError: ECONNRESET: The socket connection was closed unexpectedly." >&2; exit 1
@@ -172,6 +175,15 @@ func (f *fakeAmp) args(t *testing.T) []string {
 	raw, err := os.ReadFile(f.log + ".args")
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+}
+
+// archiveCalls returns one space-joined argv per `amp threads archive` call.
+func (f *fakeAmp) archiveCalls() []string {
+	raw, err := os.ReadFile(f.log + ".archive")
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(raw)), "\n")
 }
 
 // launches counts amp runs.
@@ -282,7 +294,9 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 
 	args := fake.args(t)
 	assert.Contains(t, args, "--stream-json")
-	model, ok := flagValue(args, "--model")
+	assert.Contains(t, args, "--no-archive-after-execute", "the thread stays open for follow-up turns")
+	assert.Nil(t, fake.archiveCalls(), "threads are archived when the eval ends, not per turn")
+	model, ok := flagValue(args, "-m")
 	require.True(t, ok)
 	assert.Equal(t, "anthropic/claude-haiku-5-5", model, "request model overrides engine default")
 	effort, ok := flagValue(args, "--effort")
@@ -320,6 +334,11 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	assert.NoDirExists(t, cwd)
 	assert.NoFileExists(t, settingsPath)
 	require.NoError(t, engine.Shutdown(context.Background()), "shutdown is idempotent")
+
+	require.NoError(t, engine.Shutdown(context.Background()))
+	calls := fake.archiveCalls()
+	require.Len(t, calls, 1)
+	assert.True(t, strings.HasSuffix(calls[0], "threads archive T-success"), calls[0])
 }
 
 func TestAmpEngine_BaselineRunHasNoSkill(t *testing.T) {
@@ -340,7 +359,7 @@ func TestAmpEngine_BaselineRunHasNoSkill(t *testing.T) {
 
 	assert.NoDirExists(t, filepath.Join(fake.cwd(t), ".agents"))
 	args := fake.args(t)
-	model, _ := flagValue(args, "--model")
+	model, _ := flagValue(args, "-m")
 	assert.Equal(t, "anthropic/claude-haiku-5-5", model, "engine default model is used when the request has none")
 	_, hasEffort := flagValue(args, "--effort")
 	assert.False(t, hasEffort)
@@ -411,7 +430,6 @@ func TestAmpEngine_RejectsCopilotOnlyFeatures(t *testing.T) {
 		req  ExecutionRequest
 		want string
 	}{
-		{"resume", ExecutionRequest{SessionID: "T-1"}, "resumed sessions"},
 		{"custom tools", ExecutionRequest{Tools: []copilot.Tool{{Name: "set_waza_grade_pass"}}}, "custom tools"},
 		{"mcp", ExecutionRequest{MCPServers: map[string]copilot.MCPServerConfig{"x": nil}}, "MCP servers"},
 		{"command mocks", ExecutionRequest{CommandMocks: []models.CommandMockConfig{{Name: "git"}}}, "command_mocks"},
@@ -499,17 +517,32 @@ func TestAmpEngine_RetriesStartThatFailedBeforeAnySession(t *testing.T) {
 }
 
 func TestAmpEngine_NoStartRetryOnceASessionExisted(t *testing.T) {
-	fake := newFakeAmp(t, "fail", ampInitOnlyStream)
-	fastAmpRetries(t)
-	engine := startAmpEngine(t, "anthropic/m")
+	t.Run("first turn failed after init", func(t *testing.T) {
+		fake := newFakeAmp(t, "fail", ampInitOnlyStream)
+		fastAmpRetries(t)
+		engine := startAmpEngine(t, "anthropic/m")
 
-	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
-	require.NoError(t, err)
-	assert.False(t, resp.ExecutionSucceeded)
-	assert.Equal(t, "T-hang", resp.SessionID)
-	assert.Contains(t, resp.ErrorMsg, "amp CLI exited with error: exit status 1")
-	assert.Equal(t, 0, resp.StartRetries)
-	assert.Equal(t, 1, fake.launches(), "a run that reached a thread is never relaunched")
+		resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+		require.NoError(t, err)
+		assert.False(t, resp.ExecutionSucceeded)
+		assert.Equal(t, "T-hang", resp.SessionID)
+		assert.Contains(t, resp.ErrorMsg, "amp CLI exited with error: exit status 1")
+		assert.Equal(t, 0, resp.StartRetries)
+		assert.Equal(t, 1, fake.launches(), "a turn that reached a thread is never relaunched")
+	})
+	t.Run("follow-up turn failed without output", func(t *testing.T) {
+		fake := newFakeAmp(t, "success", ampSuccessStream)
+		fastAmpRetries(t)
+		t.Setenv("FAKE_AMP_RESETS", "1")
+		engine := startAmpEngine(t, "anthropic/m")
+
+		resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "more", SessionID: "T-existing", WorkspaceDir: t.TempDir()})
+		require.NoError(t, err)
+		assert.False(t, resp.ExecutionSucceeded)
+		assert.Contains(t, resp.ErrorMsg, "ECONNRESET")
+		assert.Equal(t, 0, resp.StartRetries)
+		assert.Equal(t, 1, fake.launches(), "a turn that continues a thread is never relaunched")
+	})
 }
 
 func TestAmpEngine_StartRetriesExhaustedIsEngineError(t *testing.T) {
@@ -542,4 +575,32 @@ func TestAmpEngine_StartRetryStopsWhenTrialEnds(t *testing.T) {
 	assert.Contains(t, resp.ErrorMsg, "ECONNRESET", "the last start failure is reported")
 	assert.Equal(t, 0, resp.StartRetries)
 	assert.Equal(t, 1, fake.launches())
+}
+
+func TestAmpEngine_FollowUpContinuesTheThread(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	skillRoot := t.TempDir()
+	writeSkill(t, skillRoot, "my-skill")
+	engine := startAmpEngine(t, "anthropic/m")
+	first, err := engine.Execute(context.Background(), &ExecutionRequest{
+		Message: "Create output.txt", SkillName: "my-skill", SkillPaths: []string{skillRoot},
+	})
+	require.NoError(t, err)
+	require.True(t, first.Success, first.ErrorMsg)
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{
+		Message: "Here is the detail you asked for.", SessionID: first.SessionID,
+		WorkspaceDir: first.WorkspaceDir, SkillName: "my-skill", SkillPaths: []string{skillRoot},
+	})
+	require.NoError(t, err)
+	assert.True(t, resp.Success, resp.ErrorMsg)
+
+	args := fake.args(t)
+	require.GreaterOrEqual(t, len(args), 5)
+	assert.Equal(t, []string{"threads", "continue", "T-success"}, args[2:5], "continues the same thread")
+	message, ok := flagValue(args, "-x")
+	require.True(t, ok)
+	assert.Equal(t, "Here is the detail you asked for.", message, "a follow-up sends the reply only, not the skill again")
+	assert.Contains(t, args, "--no-archive-after-execute")
+	assert.Equal(t, first.WorkspaceDir, fake.cwd(t), "the follow-up runs in the trial's workspace")
 }

@@ -59,13 +59,13 @@ func TestEvalSpecPromptGraderStillAllowedForOtherExecutors(t *testing.T) {
 	}
 }
 
-func TestTestCaseAmpExecutorRejectsMultiTurnAndJudges(t *testing.T) {
+func TestTestCaseAmpExecutorRejectsResponderAndJudges(t *testing.T) {
 	followUps := &TestCase{TestID: "t", Stimulus: TaskStimulus{FollowUps: []string{"again"}}}
-	require.ErrorContains(t, followUps.ValidateForExecutor("amp"), "follow_up_prompts and responder require executor copilot-sdk or mock")
+	require.NoError(t, followUps.ValidateForExecutor("amp"), "scripted follow-ups continue the Amp thread")
 	require.NoError(t, followUps.ValidateForExecutor("mock"))
 
 	responder := &TestCase{TestID: "t", Stimulus: TaskStimulus{Responder: &ResponderConfig{}}}
-	require.ErrorContains(t, responder.ValidateForExecutor("amp"), "follow_up_prompts and responder")
+	require.ErrorContains(t, responder.ValidateForExecutor("amp"), "responder requires executor copilot-sdk or mock")
 
 	judge := &TestCase{TestID: "t", Validators: []ValidatorInline{{Identifier: "judge", Kind: GraderKindPrompt, Parameters: PromptGraderParameters{Prompt: "grade"}}}}
 	require.ErrorContains(t, judge.ValidateForExecutor("amp"), `prompt grader "judge" requires executor copilot-sdk or mock`)

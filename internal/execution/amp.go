@@ -58,12 +58,13 @@ type AmpEngine struct {
 	workspaces    []string
 	gitResources  []GitResource
 	usage         map[string]*models.UsageStats
+	threads       map[string]struct{} // created by trials; archived at Shutdown
 }
 
 // NewAmpEngine creates an Amp engine. defaultModelID is used when a request
 // has no ModelID; when both are empty, Execute fails.
 func NewAmpEngine(defaultModelID string) *AmpEngine {
-	return &AmpEngine{defaultModelID: defaultModelID, usage: map[string]*models.UsageStats{}}
+	return &AmpEngine{defaultModelID: defaultModelID, usage: map[string]*models.UsageStats{}, threads: map[string]struct{}{}}
 }
 
 // SetKeepWorkspace enables or disables workspace preservation on shutdown.
@@ -112,9 +113,6 @@ func (e *AmpEngine) Initialize(ctx context.Context) error {
 // silently running without them.
 func validateAmpRequest(req *ExecutionRequest) error {
 	var unsupported []string
-	if req.SessionID != "" {
-		unsupported = append(unsupported, "resumed sessions (follow-up turns, responders, continue_session)")
-	}
 	if len(req.Tools) > 0 {
 		unsupported = append(unsupported, "custom tools (prompt graders)")
 	}
@@ -166,6 +164,11 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 	run, errMsg, retries, err := runAmpWithStartRetries(ctx, req, cliPath, workingDir, args)
 	if err != nil {
 		return nil, err
+	}
+	if run.stream.SessionID != "" {
+		e.mu.Lock()
+		e.threads[run.stream.SessionID] = struct{}{}
+		e.mu.Unlock()
 	}
 	resp := ampResponse(req, run, errMsg, start, modelID, workspaceDir)
 	resp.StartRetries = retries
@@ -229,21 +232,32 @@ func (e *AmpEngine) ampWorkspace(ctx context.Context, req *ExecutionRequest) (wo
 	return workspaceDir, workingDir, nil
 }
 
-// ampArgs installs the request's skills and returns the amp CLI arguments.
+// ampArgs returns the amp CLI arguments. A first turn installs the request's
+// skills and starts a thread; a follow-up turn continues the trial's thread.
 func ampArgs(req *ExecutionRequest, settingsPath, workingDir, modelID string) ([]string, error) {
-	var skillDirs []string
-	if !req.NoSkills {
-		var err error
-		skillDirs, err = installAmpSkills(workingDir, req)
-		if err != nil {
-			return nil, err
+	// Threads stay open between turns and are archived at Shutdown, once the
+	// eval is complete. A follow-up turn continues the trial's thread with the
+	// reply only; the skills installed by the first turn are still in place.
+	var args []string
+	if req.SessionID != "" {
+		args = []string{"--settings-file", settingsPath, "threads", "continue", req.SessionID, "-x", req.Message}
+	} else {
+		var skillDirs []string
+		if !req.NoSkills {
+			var err error
+			skillDirs, err = installAmpSkills(workingDir, req)
+			if err != nil {
+				return nil, err
+			}
+		}
+		args = []string{"--settings-file", settingsPath, "-x", ampPrompt(req, skillDirs)}
+		if req.ReasoningEffort != "" {
+			// amp applies effort when it creates a thread; continued turns keep it.
+			args = append(args, "--effort", req.ReasoningEffort)
 		}
 	}
-
-	args := []string{"--settings-file", settingsPath, "-x", ampPrompt(req, skillDirs), "--stream-json", "--model", modelID}
-	if req.ReasoningEffort != "" {
-		args = append(args, "--effort", req.ReasoningEffort)
-	}
+	// -m, not --model: amp accepts --model only when creating a thread.
+	args = append(args, "--stream-json", "--no-archive-after-execute", "-m", modelID)
 	return args, nil
 }
 
@@ -304,11 +318,11 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, workingDir stri
 }
 
 // runAmpWithStartRetries runs amp and returns the run, its error message ("" on
-// success) and how many start retries it took. Only a run that failed before
-// any thread existed is retried: nothing was submitted to a model. A run that
-// produced a thread ID, any event or any usage is never retried. The last
-// failure is returned when retries run out or the trial context ends during a
-// wait.
+// success) and how many start retries it took. Only a first turn that failed
+// before any thread existed is retried: nothing was submitted to a model. A
+// turn that continues a thread, or that produced a thread ID, any event or any
+// usage, is never retried. The last failure is returned when retries run out
+// or the trial context ends during a wait.
 func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, workingDir string, args []string) (*ampRun, string, int, error) {
 	for retries := 0; ; retries++ {
 		run, err := runAmp(ctx, req, cliPath, workingDir, args)
@@ -316,7 +330,7 @@ func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath,
 			return nil, "", retries, err
 		}
 		errMsg := ampRunErrorMessage(ctx, req, run)
-		if errMsg == "" || retries == len(ampStartRetryDelays) || !ampFailedBeforeSession(run) {
+		if errMsg == "" || req.SessionID != "" || retries == len(ampStartRetryDelays) || !ampFailedBeforeSession(run) {
 			return run, errMsg, retries, nil
 		}
 		delay := ampStartRetryDelays[retries]
@@ -610,6 +624,10 @@ func (e *AmpEngine) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	e.shutdown = true
+	for id := range e.threads {
+		archiveAmpThread(e.cliPath, e.settingsPath, id)
+	}
+	e.threads = nil
 	var errs []error
 	for _, gr := range e.gitResources {
 		if err := gr.Cleanup(ctx); err != nil {
@@ -664,4 +682,14 @@ func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.buf.String()
+}
+
+// archiveAmpThread archives one trial thread. Best effort: a failure leaves one
+// unarchived thread and does not change any trial outcome.
+func archiveAmpThread(cliPath, settingsPath, threadID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cliPath, "--settings-file", settingsPath, "threads", "archive", threadID)
+	cmd.Env = os.Environ()
+	_ = cmd.Run()
 }

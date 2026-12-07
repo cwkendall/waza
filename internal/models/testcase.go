@@ -446,8 +446,8 @@ func (tc *TestCase) ValidateForExecutor(executor string) error {
 	if len(tc.MCPMocks) > 0 && executor != "copilot-sdk" {
 		return fmt.Errorf("test case %q: mcp_mocks requires executor copilot-sdk", tc.TestID)
 	}
-	if executor == "amp" && (len(tc.Stimulus.FollowUps) > 0 || tc.Stimulus.Responder != nil) {
-		return fmt.Errorf("test case %q: follow_up_prompts and responder require executor copilot-sdk or mock; the amp executor runs single-turn tasks", tc.TestID)
+	if executor == "amp" && tc.Stimulus.Responder != nil {
+		return fmt.Errorf("test case %q: responder requires executor copilot-sdk or mock; the amp executor runs scripted follow_up_prompts only", tc.TestID)
 	}
 	for _, v := range tc.Validators {
 		if err := validateGraderReasoningEffort(v.Identifier, v.Parameters, executor); err != nil {
