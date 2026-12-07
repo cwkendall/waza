@@ -113,7 +113,7 @@ const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
 case " $* " in
   *" threads archive "*)
-    sleep "${FAKE_AMP_ARCHIVE_SECONDS:-0}"; echo "$*" >> "$log.archive"
+    sleep "${FAKE_AMP_ARCHIVE_SECONDS:-0}"; echo "$*" >> "$log.archive"; pwd -P > "$log.archive-cwd"
     if [ -n "$FAKE_AMP_ARCHIVE_STDERR" ]; then printf '%s\n' "$FAKE_AMP_ARCHIVE_STDERR" >&2; exit 1; fi
     exit 0 ;;
 esac
@@ -503,6 +503,13 @@ func TestAmpEngine_FinishTrialArchivesThreadAfterLastTurn(t *testing.T) {
 	calls := fake.archiveCalls()
 	require.Len(t, calls, 1, "the archive completes before FinishTrial returns")
 	assert.True(t, strings.HasSuffix(calls[0], "threads archive T-success"), calls[0])
+
+	// The archive runs from a neutral directory, not Waza's working directory.
+	archiveCwd, err := os.ReadFile(fake.log + ".archive-cwd")
+	require.NoError(t, err)
+	tempDir, err := filepath.EvalSymlinks(os.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, tempDir, strings.TrimSpace(string(archiveCwd)))
 }
 
 func TestAmpEngine_FinishTrialLogsFailedArchive(t *testing.T) {

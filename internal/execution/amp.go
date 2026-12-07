@@ -692,6 +692,9 @@ func archiveAmpThread(parent context.Context, cliPath, settingsPath, threadID st
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliPath, "--settings-file", settingsPath, "threads", "archive", threadID)
+	// Run from a neutral directory instead of inheriting Waza's own working
+	// directory, which may be a repository with its own Amp guidance.
+	cmd.Dir = os.TempDir()
 	cmd.Env = os.Environ()
 	stderr := &tailBuffer{limit: ampStderrTailBytes}
 	cmd.Stderr = stderr
