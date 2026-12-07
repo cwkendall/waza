@@ -663,6 +663,23 @@ func validateWorkspaceCaptureFields(data []byte, path string) error {
 	return nil
 }
 
+// validateExecutorFeatures rejects reasoning effort, judge settings and MCP
+// servers on executors that cannot apply them.
+func (s *EvalSpec) validateExecutorFeatures() error {
+	if s.Config.EngineType == "amp" {
+		// Amp maps reasoning_effort to `amp --effort`; it cannot run judges.
+		if s.Config.JudgeReasoningEffort != "" {
+			return fmt.Errorf("judge_reasoning_effort requires executor copilot-sdk; the amp executor does not run prompt graders")
+		}
+		if len(s.MCPMocks) > 0 || len(s.Config.ServerConfigs) > 0 {
+			return fmt.Errorf("mcp_servers and mcp_mocks require executor copilot-sdk; the amp executor rejects all MCP servers")
+		}
+	} else if s.Config.EngineType != "copilot-sdk" && (s.Config.ReasoningEffort != "" || s.Config.JudgeReasoningEffort != "") {
+		return fmt.Errorf("reasoning_effort and judge_reasoning_effort require executor copilot-sdk")
+	}
+	return nil
+}
+
 // Validate checks that the spec is valid
 func (s *EvalSpec) Validate() error {
 	if err := validateWorkspaceCaptureConfiguration(s.Config); err != nil {
@@ -685,16 +702,8 @@ func (s *EvalSpec) Validate() error {
 	if !ValidReasoningEffort(s.Config.JudgeReasoningEffort) {
 		return fmt.Errorf("judge_reasoning_effort must be one of low, medium, high, xhigh, or max, got %q", s.Config.JudgeReasoningEffort)
 	}
-	if s.Config.EngineType == "amp" {
-		// Amp maps reasoning_effort to `amp --effort`; it cannot run judges.
-		if s.Config.JudgeReasoningEffort != "" {
-			return fmt.Errorf("judge_reasoning_effort requires executor copilot-sdk; the amp executor does not run prompt graders")
-		}
-		if len(s.MCPMocks) > 0 || len(s.Config.ServerConfigs) > 0 {
-			return fmt.Errorf("mcp_servers and mcp_mocks require executor copilot-sdk; the amp executor rejects all MCP servers")
-		}
-	} else if s.Config.EngineType != "copilot-sdk" && (s.Config.ReasoningEffort != "" || s.Config.JudgeReasoningEffort != "") {
-		return fmt.Errorf("reasoning_effort and judge_reasoning_effort require executor copilot-sdk")
+	if err := s.validateExecutorFeatures(); err != nil {
+		return err
 	}
 	for _, g := range s.Graders {
 		if err := validateGraderReasoningEffort(g.Identifier, g.Parameters, s.Config.EngineType); err != nil {

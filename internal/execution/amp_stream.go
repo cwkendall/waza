@@ -120,86 +120,110 @@ func applyAmpStreamLine(raw []byte, lineNumber int, result *ampStreamResult, usa
 
 	switch line.Type {
 	case "system":
-		if line.Subtype != "init" || result.HasInit {
-			return nil
-		}
-		result.HasInit = true
-		result.Model = line.AgentMode
-		if callbacks.OnInit != nil {
-			callbacks.OnInit()
-		}
+		applyAmpInit(&line, result, callbacks)
 	case "assistant":
-		if line.Message == nil {
-			return nil
-		}
-		if callbacks.OnAssistant != nil {
-			callbacks.OnAssistant()
-		}
-		if u := line.Message.Usage; u != nil {
-			if *usage == nil {
-				*usage = &models.UsageStats{}
-			}
-			(*usage).InputTokens += u.InputTokens
-			(*usage).OutputTokens += u.OutputTokens
-			(*usage).CacheReadTokens += u.CacheReadInputTokens
-			(*usage).CacheWriteTokens += u.CacheCreationInputTokens
-		}
-		for _, block := range line.Message.Content {
-			if block.Type != "tool_use" || block.Name == "" {
-				continue
-			}
-			call := models.ToolCall{ID: block.ID, Name: block.Name}
-			if block.Input != nil {
-				// Unknown keys land in Arguments.Extra, so argument matchers
-				// see the complete input bag.
-				_ = mapstructure.Decode(block.Input, &call.Arguments)
-			}
-			if block.ID != "" {
-				toolIndex[block.ID] = len(result.ToolCalls)
-			}
-			result.ToolCalls = append(result.ToolCalls, call)
-			if block.Name == "skill" {
-				if name, ok := block.Input["name"].(string); ok && name != "" {
-					result.SkillInvocations = append(result.SkillInvocations, SkillInvocation{Name: name})
-				}
-			}
-			if callbacks.OnToolUse != nil {
-				callbacks.OnToolUse()
-			}
+		if line.Message != nil {
+			applyAmpAssistant(line.Message, result, usage, toolIndex, callbacks)
 		}
 	case "user":
-		if line.Message == nil {
-			return nil
-		}
-		for _, block := range line.Message.Content {
-			if block.Type != "tool_result" {
-				continue
-			}
-			i, ok := toolIndex[block.ToolUseID]
-			if !ok {
-				continue
-			}
-			result.ToolCalls[i].Success = !block.IsError
-			result.ToolCalls[i].Result = &copilot.ToolExecutionCompleteResult{Content: ampToolResultText(block.Content)}
+		if line.Message != nil {
+			applyAmpToolResults(line.Message, result, toolIndex)
 		}
 	case "result":
-		result.HasResult = true
-		result.ResultSubtype = line.Subtype
-		result.IsError = line.IsError
-		if line.Result != nil {
-			result.FinalOutput = *line.Result
-		}
-		if line.Duration != nil {
-			result.DurationMs = *line.Duration
-		}
-		if line.NumTurns != nil {
-			if *usage == nil {
-				*usage = &models.UsageStats{}
-			}
-			(*usage).Turns = *line.NumTurns
-		}
+		applyAmpResult(&line, result, usage)
 	}
 	return nil
+}
+
+// applyAmpInit records the first init line.
+func applyAmpInit(line *ampStreamLine, result *ampStreamResult, callbacks ampStreamCallbacks) {
+	if line.Subtype != "init" || result.HasInit {
+		return
+	}
+	result.HasInit = true
+	result.Model = line.AgentMode
+	if callbacks.OnInit != nil {
+		callbacks.OnInit()
+	}
+}
+
+// applyAmpAssistant sums an assistant message's usage and records its tool calls.
+func applyAmpAssistant(message *ampMessage, result *ampStreamResult, usage **models.UsageStats, toolIndex map[string]int, callbacks ampStreamCallbacks) {
+	if callbacks.OnAssistant != nil {
+		callbacks.OnAssistant()
+	}
+	if u := message.Usage; u != nil {
+		if *usage == nil {
+			*usage = &models.UsageStats{}
+		}
+		(*usage).InputTokens += u.InputTokens
+		(*usage).OutputTokens += u.OutputTokens
+		(*usage).CacheReadTokens += u.CacheReadInputTokens
+		(*usage).CacheWriteTokens += u.CacheCreationInputTokens
+	}
+	for _, block := range message.Content {
+		if block.Type != "tool_use" || block.Name == "" {
+			continue
+		}
+		recordAmpToolUse(block, result, toolIndex)
+		if callbacks.OnToolUse != nil {
+			callbacks.OnToolUse()
+		}
+	}
+}
+
+// recordAmpToolUse records a tool call and, for the skill tool, a skill
+// invocation.
+func recordAmpToolUse(block ampContentBlock, result *ampStreamResult, toolIndex map[string]int) {
+	call := models.ToolCall{ID: block.ID, Name: block.Name}
+	if block.Input != nil {
+		// Unknown keys land in Arguments.Extra, so argument matchers
+		// see the complete input bag.
+		_ = mapstructure.Decode(block.Input, &call.Arguments)
+	}
+	if block.ID != "" {
+		toolIndex[block.ID] = len(result.ToolCalls)
+	}
+	result.ToolCalls = append(result.ToolCalls, call)
+	if block.Name == "skill" {
+		if name, ok := block.Input["name"].(string); ok && name != "" {
+			result.SkillInvocations = append(result.SkillInvocations, SkillInvocation{Name: name})
+		}
+	}
+}
+
+// applyAmpToolResults completes the tool calls a user message answers.
+func applyAmpToolResults(message *ampMessage, result *ampStreamResult, toolIndex map[string]int) {
+	for _, block := range message.Content {
+		if block.Type != "tool_result" {
+			continue
+		}
+		i, ok := toolIndex[block.ToolUseID]
+		if !ok {
+			continue
+		}
+		result.ToolCalls[i].Success = !block.IsError
+		result.ToolCalls[i].Result = &copilot.ToolExecutionCompleteResult{Content: ampToolResultText(block.Content)}
+	}
+}
+
+// applyAmpResult records the final result line.
+func applyAmpResult(line *ampStreamLine, result *ampStreamResult, usage **models.UsageStats) {
+	result.HasResult = true
+	result.ResultSubtype = line.Subtype
+	result.IsError = line.IsError
+	if line.Result != nil {
+		result.FinalOutput = *line.Result
+	}
+	if line.Duration != nil {
+		result.DurationMs = *line.Duration
+	}
+	if line.NumTurns != nil {
+		if *usage == nil {
+			*usage = &models.UsageStats{}
+		}
+		(*usage).Turns = *line.NumTurns
+	}
 }
 
 // ampToolResultText returns a tool result's text: a JSON string is unquoted,

@@ -135,48 +135,98 @@ func validateAmpRequest(req *ExecutionRequest) error {
 
 // Execute runs one Amp process for req and maps its stream to a response.
 func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*ExecutionResponse, error) {
-	e.mu.Lock()
-	initialized, shutdown, cliPath, settingsPath := e.initialized, e.shutdown, e.cliPath, e.settingsPath
-	e.mu.Unlock()
-	if shutdown {
-		return nil, errors.New("amp engine is shut down")
-	}
-	if !initialized {
-		return nil, fmt.Errorf("engine was not initialized. Initialize needs to be called before Execute")
-	}
-	if err := ctx.Err(); err != nil {
+	cliPath, settingsPath, err := e.executeSettings(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateAmpRequest(req); err != nil {
 		return nil, err
 	}
+	modelID, err := e.ampModel(req)
+	if err != nil {
+		return nil, err
+	}
+
+	start := time.Now()
+	workspaceDir, workingDir, err := e.ampWorkspace(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	args, err := ampArgs(req, settingsPath, workingDir, modelID)
+	if err != nil {
+		return nil, err
+	}
+
+	run, err := runAmp(ctx, req, cliPath, workingDir, args)
+	if err != nil {
+		return nil, err
+	}
+	resp := ampResponse(req, run, ampRunErrorMessage(ctx, req, run), start, modelID, workspaceDir)
+	if run.stream.SessionID != "" && run.stream.Usage != nil {
+		e.mu.Lock()
+		e.usage[run.stream.SessionID] = cloneUsage(run.stream.Usage)
+		e.mu.Unlock()
+	}
+	return resp, nil
+}
+
+// executeSettings returns the CLI and settings paths once the engine is ready
+// to run a request.
+func (e *AmpEngine) executeSettings(ctx context.Context) (cliPath, settingsPath string, err error) {
+	e.mu.Lock()
+	initialized, shutdown := e.initialized, e.shutdown
+	cliPath, settingsPath = e.cliPath, e.settingsPath
+	e.mu.Unlock()
+	if shutdown {
+		return "", "", errors.New("amp engine is shut down")
+	}
+	if !initialized {
+		return "", "", fmt.Errorf("engine was not initialized. Initialize needs to be called before Execute")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	return cliPath, settingsPath, nil
+}
+
+// ampModel returns the request model, or the engine default. It never selects
+// a model automatically.
+func (e *AmpEngine) ampModel(req *ExecutionRequest) (string, error) {
 	modelID := req.ModelID
 	if modelID == "" {
 		modelID = e.defaultModelID
 	}
 	if strings.TrimSpace(modelID) == "" {
-		return nil, errors.New("amp executor requires an explicit model (config.model); automatic model selection is not used")
+		return "", errors.New("amp executor requires an explicit model (config.model); automatic model selection is not used")
 	}
+	return modelID, nil
+}
 
-	start := time.Now()
-	workspaceDir := req.WorkspaceDir
+// ampWorkspace returns the trial workspace, creating it on the first turn, and
+// the directory amp runs in. Amp must start outside any Git repository.
+func (e *AmpEngine) ampWorkspace(ctx context.Context, req *ExecutionRequest) (workspaceDir, workingDir string, err error) {
+	workspaceDir = req.WorkspaceDir
 	if workspaceDir == "" {
-		var err error
 		workspaceDir, err = e.setupWorkspace(ctx, req)
 		if err != nil {
-			return nil, err
+			return "", "", err
 		}
 	}
 	if repo, ok := enclosingGitRepository(workspaceDir); ok {
-		return nil, fmt.Errorf("amp workspace %s is inside Git repository %s; amp runs must start outside any repository", workspaceDir, repo)
+		return "", "", fmt.Errorf("amp workspace %s is inside Git repository %s; amp runs must start outside any repository", workspaceDir, repo)
 	}
-	workingDir, err := ResolveWorkDir(workspaceDir, req.WorkDir)
+	workingDir, err = ResolveWorkDir(workspaceDir, req.WorkDir)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
+	return workspaceDir, workingDir, nil
+}
 
+// ampArgs installs the request's skills and returns the amp CLI arguments.
+func ampArgs(req *ExecutionRequest, settingsPath, workingDir, modelID string) ([]string, error) {
 	var skillDirs []string
 	if !req.NoSkills {
+		var err error
 		skillDirs, err = installAmpSkills(workingDir, req)
 		if err != nil {
 			return nil, err
@@ -187,7 +237,21 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 	if req.ReasoningEffort != "" {
 		args = append(args, "--effort", req.ReasoningEffort)
 	}
+	return args, nil
+}
 
+// ampRun is what one amp process produced.
+type ampRun struct {
+	stream   *ampStreamResult
+	parseErr error
+	waitErr  error
+	cause    error // cancellation cause of the run context
+	stderr   *tailBuffer
+}
+
+// runAmp starts amp with args in workingDir, parses its stream until it exits
+// and removes anything the agent left running in its process group.
+func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, workingDir string, args []string) (*ampRun, error) {
 	runCtx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
 	cmd := exec.CommandContext(runCtx, cliPath, args...)
@@ -199,8 +263,8 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 	cmd.WaitDelay = 5 * time.Second
 	stdout, stdoutWriter := io.Pipe()
 	cmd.Stdout = stdoutWriter
-	stderr := &tailBuffer{limit: ampStderrTailBytes}
-	cmd.Stderr = stderr
+	run := &ampRun{stderr: &tailBuffer{limit: ampStderrTailBytes}}
+	cmd.Stderr = run.stderr
 
 	NotifyActorDispatch(ctx)
 	if err := cmd.Start(); err != nil {
@@ -219,9 +283,25 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 		stopWatchdog = timer.Stop
 		defer timer.Stop()
 	}
+	run.stream, run.parseErr = parseAmpStream(stdout, ampProgressCallbacks(ctx, stopWatchdog))
+	if run.parseErr != nil {
+		// Stop the process and drain so Wait cannot block on an unread pipe.
+		cancelRun(run.parseErr)
+		_, _ = io.Copy(io.Discard, stdout)
+	}
+	run.waitErr = <-waitDone
+	// Remove anything the agent left running in amp's process group.
+	killAmpProcessGroup(cmd)
+	run.cause = context.Cause(runCtx)
+	return run, nil
+}
+
+// ampProgressCallbacks disarms the first-event watchdog on init and reports
+// actor and activity progress from the stream.
+func ampProgressCallbacks(ctx context.Context, stopWatchdog func() bool) ampStreamCallbacks {
 	activity := ActivityObserverFrom(ctx)
 	actorStarted := false
-	stream, parseErr := parseAmpStream(stdout, ampStreamCallbacks{
+	return ampStreamCallbacks{
 		OnInit: func() {
 			if stopWatchdog != nil {
 				stopWatchdog()
@@ -241,37 +321,39 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 				activity.ToolCallStarted()
 			}
 		},
-	})
-	if parseErr != nil {
-		// Stop the process and drain so Wait cannot block on an unread pipe.
-		cancelRun(parseErr)
-		_, _ = io.Copy(io.Discard, stdout)
 	}
-	waitErr := <-waitDone
-	// Remove anything the agent left running in amp's process group.
-	killAmpProcessGroup(cmd)
+}
 
-	var errMsg string
-	cause := context.Cause(runCtx)
+// ampRunErrorMessage returns why a run failed, or "" when it succeeded.
+func ampRunErrorMessage(ctx context.Context, req *ExecutionRequest, run *ampRun) string {
+	stream := run.stream
 	switch {
-	case errors.Is(cause, errAmpFirstEventTimeout) && !stream.HasInit:
-		errMsg = fmt.Errorf("session start timeout: no amp init event within %s (amp launched but produced no events): %w", req.FirstEventTimeout, errAmpFirstEventTimeout).Error()
+	case errors.Is(run.cause, errAmpFirstEventTimeout) && !stream.HasInit:
+		return fmt.Errorf("session start timeout: no amp init event within %s (amp launched but produced no events): %w", req.FirstEventTimeout, errAmpFirstEventTimeout).Error()
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		errMsg = fmt.Errorf("trial timed out: %w", context.DeadlineExceeded).Error()
+		return fmt.Errorf("trial timed out: %w", context.DeadlineExceeded).Error()
 	case ctx.Err() != nil:
-		errMsg = fmt.Errorf("trial canceled: %w", ctx.Err()).Error()
-	case parseErr != nil:
-		errMsg = parseErr.Error()
+		return fmt.Errorf("trial canceled: %w", ctx.Err()).Error()
+	case run.parseErr != nil:
+		return run.parseErr.Error()
 	case stream.HasResult && stream.IsError:
-		errMsg = fmt.Sprintf("amp run failed (%s): %s", stream.ResultSubtype, stream.FinalOutput)
-	case waitErr != nil:
-		errMsg = fmt.Sprintf("amp CLI exited with error: %v", waitErr)
-		if tail := strings.TrimSpace(stderr.String()); tail != "" {
+		return fmt.Sprintf("amp run failed (%s): %s", stream.ResultSubtype, stream.FinalOutput)
+	case run.waitErr != nil:
+		errMsg := fmt.Sprintf("amp CLI exited with error: %v", run.waitErr)
+		if tail := strings.TrimSpace(run.stderr.String()); tail != "" {
 			errMsg += ": " + tail
 		}
+		return errMsg
 	case !stream.HasResult:
-		errMsg = "amp stream ended without a result event"
+		return "amp stream ended without a result event"
 	}
+	return ""
+}
+
+// ampResponse maps a run to the engine response and captures workspace files
+// for graders.
+func ampResponse(req *ExecutionRequest, run *ampRun, errMsg string, start time.Time, modelID, workspaceDir string) *ExecutionResponse {
+	stream := run.stream
 	executionSucceeded := errMsg == ""
 
 	finalOutput := ""
@@ -323,12 +405,7 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 	if req.CaptureJudgeFiles != nil {
 		resp.JudgeFiles = req.CaptureJudgeFiles(workspaceDir)
 	}
-	if stream.SessionID != "" && stream.Usage != nil {
-		e.mu.Lock()
-		e.usage[stream.SessionID] = cloneUsage(stream.Usage)
-		e.mu.Unlock()
-	}
-	return resp, nil
+	return resp
 }
 
 // setupWorkspace creates a fresh temp workspace with the request resources
@@ -373,6 +450,32 @@ func installAmpSkills(workingDir string, req *ExecutionRequest) ([]string, error
 	if len(names) == 0 {
 		return nil, nil
 	}
+	roots, err := ampSkillRoots(req)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := map[string]bool{}
+	var installed []string
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		key := strings.ToLower(name)
+		if name == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		dst, err := installAmpSkill(workingDir, roots, name)
+		if err != nil {
+			return nil, err
+		}
+		installed = append(installed, dst)
+	}
+	return installed, nil
+}
+
+// ampSkillRoots returns the skill discovery roots: the source directory (or
+// the current directory) followed by the request skill paths.
+func ampSkillRoots(req *ExecutionRequest) ([]string, error) {
 	sourceDir := req.SourceDir
 	if sourceDir == "" {
 		cwd, err := os.Getwd()
@@ -387,41 +490,34 @@ func installAmpSkills(workingDir string, req *ExecutionRequest) ([]string, error
 			roots = append(roots, path)
 		}
 	}
+	return roots, nil
+}
 
-	seen := map[string]bool{}
-	var installed []string
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		key := strings.ToLower(name)
-		if name == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		if filepath.Base(name) != name || name == "." || name == ".." {
-			return nil, fmt.Errorf("skill name %q is not a valid directory name", name)
-		}
-		definition, err := findSkillDefinition(roots, name)
-		if err != nil {
-			return nil, fmt.Errorf("resolving skill %q: %w", name, err)
-		}
-		if definition == nil {
-			return nil, fmt.Errorf("skill %q not found in skill discovery roots", name)
-		}
-		src := definition.Dir
-		dst := filepath.Join(workingDir, ".agents", "skills", name)
-		if _, err := os.Stat(dst); err == nil {
-			installed = append(installed, dst)
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return nil, fmt.Errorf("creating amp skills directory: %w", err)
-		}
-		if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
-			return nil, fmt.Errorf("copying skill %q into workspace: %w", name, err)
-		}
-		installed = append(installed, dst)
+// installAmpSkill copies one skill from the discovery roots into the
+// workspace, unless it is already there, and returns its installed directory.
+func installAmpSkill(workingDir string, roots []string, name string) (string, error) {
+	if filepath.Base(name) != name || name == "." || name == ".." {
+		return "", fmt.Errorf("skill name %q is not a valid directory name", name)
 	}
-	return installed, nil
+	definition, err := findSkillDefinition(roots, name)
+	if err != nil {
+		return "", fmt.Errorf("resolving skill %q: %w", name, err)
+	}
+	if definition == nil {
+		return "", fmt.Errorf("skill %q not found in skill discovery roots", name)
+	}
+	src := definition.Dir
+	dst := filepath.Join(workingDir, ".agents", "skills", name)
+	if _, err := os.Stat(dst); err == nil {
+		return dst, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", fmt.Errorf("creating amp skills directory: %w", err)
+	}
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		return "", fmt.Errorf("copying skill %q into workspace: %w", name, err)
+	}
+	return dst, nil
 }
 
 // ampPrompt prepends the same eval-provided context the Copilot engine places
