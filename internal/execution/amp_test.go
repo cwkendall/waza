@@ -309,6 +309,9 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 
 	args := fake.args(t)
 	assert.Contains(t, args, "--stream-json")
+	label, ok := flagValue(args, "--label")
+	require.True(t, ok)
+	assert.Equal(t, "eval-trial", label, "trial threads are labelled so they can be found and filtered")
 	assert.Contains(t, args, "--no-archive-after-execute", "the thread stays open for follow-up turns")
 	assert.Nil(t, fake.archiveCalls(), "a turn leaves the thread open; the trial archives it after its last turn")
 	model, ok := flagValue(args, "-m")

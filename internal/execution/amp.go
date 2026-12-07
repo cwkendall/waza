@@ -247,7 +247,7 @@ func ampArgs(req *ExecutionRequest, settingsPath, workingDir, modelID string) ([
 				return nil, err
 			}
 		}
-		args = []string{"--settings-file", settingsPath, "-x", ampPrompt(req, skillDirs)}
+		args = []string{"--settings-file", settingsPath, "-x", ampPrompt(req, skillDirs), "--label", ampTrialLabel}
 		if req.ReasoningEffort != "" {
 			// amp applies effort when it creates a thread; continued turns keep it.
 			args = append(args, "--effort", req.ReasoningEffort)
@@ -687,6 +687,10 @@ func (t *tailBuffer) String() string {
 	defer t.mu.Unlock()
 	return t.buf.String()
 }
+
+// ampTrialLabel marks every thread a trial creates, so trials can be filtered
+// out of the user's thread list.
+const ampTrialLabel = "eval-trial"
 
 // archiveAmpThread archives one trial thread, retrying a failure once after a
 // short wait because archiving is idempotent. Best effort: a residual failure
