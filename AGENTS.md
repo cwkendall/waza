@@ -20,6 +20,19 @@ collaboration and independent review. Persisted Fusion/MAI role assignments live
 in `.squad/config.json`, with code-review and fallback rules in
 `.squad/model-policy.md`. Historical model directives are superseded.
 
+## Choosing Eval Models
+
+When designing or running evals (authoring cases, shake-out runs, trigger tests,
+outcome trials), always start with a cost-effective model: one with a low
+premium-request multiplier that can still handle the task's tool use, not
+necessarily the cheapest. Step up to a more capable or more expensive model
+only when the cost-effective model is shown to be ineffective for that task,
+for example it fails cases that the graders and fixtures show are correct, and
+record why the step up was needed. Before any
+multi-trial or multi-task run, state the model, the number of runs and the
+expected premium-request or AI-credit cost. Run baseline and assisted arms on
+the same model.
+
 ## Project Tracking
 
 **Keep issues and tracking up to date:**
