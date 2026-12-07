@@ -91,17 +91,24 @@ func TestShippedPolicy(t *testing.T) {
 }
 
 func TestLocalBuildDefaultsAreNotReleases(t *testing.T) {
+	// Local builds default to scripts/dev-version.sh, whose only output is a
+	// "-dev" version, which is never a release build.
 	for file, pattern := range map[string]string{
-		"../../Makefile": `(?m)^VERSION\?=(\S+)$`,
-		"../../build.sh": `(?m)^VERSION="\$\{VERSION:-([^}]+)\}"$`,
+		"../../Makefile": `(?m)^VERSION\?=\$\(shell sh scripts/dev-version\.sh\)$`,
+		"../../build.sh": `(?m)^VERSION="\$\{VERSION:-\$\(sh scripts/dev-version\.sh\)\}"$`,
 	} {
 		data, err := os.ReadFile(file)
 		require.NoError(t, err)
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-		m := regexp.MustCompile(pattern).FindSubmatch(data)
-		require.NotNil(t, m, "%s must declare a default VERSION", file)
-		assert.False(t, releaseBuild(string(m[1])), "%s default %q would collect telemetry", file, m[1])
+		assert.Regexp(t, pattern, string(data), "%s must default VERSION to scripts/dev-version.sh", file)
 	}
+	script, err := os.ReadFile("../../scripts/dev-version.sh")
+	require.NoError(t, err)
+	script = bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n"))
+	outputs := regexp.MustCompile(`(?m)^[ \t]*(printf|echo)\b.*$`).FindAllString(string(script), -1)
+	require.Equal(t, []string{`printf '%s-dev\n' "$description"`}, outputs,
+		"scripts/dev-version.sh must print only a -dev version")
+	assert.False(t, releaseBuild("0.42.3-12-g4d58386f-dev"), "a dev-version.sh output would collect telemetry")
 }
 
 func TestOnlyReleaseBuildsCollect(t *testing.T) {

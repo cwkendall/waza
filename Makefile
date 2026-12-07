@@ -6,7 +6,7 @@ BINARY_NAME=waza
 BUILD_DIR=.
 GO_FILES=$(shell find . -name '*.go' -not -path './vendor/*' -not -path './*/node_modules/*')
 GO_PACKAGES=$(shell go list ./... | grep -v '/node_modules')
-VERSION?=0.0.0-dev
+VERSION?=$(shell sh scripts/dev-version.sh)
 # Waza uses spawned stdio only; exclude the SDK's in-process FFI and native dependencies.
 GO_BUILD_TAGS=-tags copilot_no_inprocess
 LDFLAGS=-ldflags "-X main.version=$(VERSION)"

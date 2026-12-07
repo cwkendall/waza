@@ -2104,9 +2104,9 @@ test('public image acceptance binds the literal digest to source, platform and v
   assert.match(record, /passes `WAZA_VERSION` to the\s+Docker build and verifies that the resulting image reports the candidate\s+version/);
 });
 
-test('tagged source builds explicitly stamp the release rather than trusting stale metadata', () => {
+test('source builds default to provenance while explicit release stamps remain unchanged', () => {
   const makefile = read('Makefile');
-  assert.match(makefile, /^VERSION\?=0\.0\.0-dev$/m);
+  assert.match(makefile, /^VERSION\?=\$\(shell sh scripts\/dev-version\.sh\)$/m);
   assert.match(makefile, /^LDFLAGS=-ldflags "-X main\.version=\$\(VERSION\)"$/m);
   assert.match(makefile, /^GO_BUILD_TAGS=-tags copilot_no_inprocess$/m);
   assert.match(makefile, /go build \$\(GO_BUILD_TAGS\) \$\(LDFLAGS\) -o \$\(BUILD_DIR\)\/\$\(BINARY_NAME\) \.\/cmd\/waza/);
@@ -2119,7 +2119,8 @@ test('tagged source builds explicitly stamp the release rather than trusting sta
     assert.match(text, /git clone --branch v0\.42\.4 https:\/\/github\.com\/microsoft\/waza\.git/, path);
     assert.match(text, /make build VERSION=0\.42\.4/, path);
     assert.match(text, /`version\.txt` and `extension\.yaml`/, path);
-    assert.match(text, /defaults to `VERSION=0\.0\.0-dev`/, path);
+    assert.match(text, /0\.42\.4-26-g21df0e99-dirty-dev/, path);
+    assert.match(text, /[Ee]xplicit `VERSION`[^.]*unchanged/, path);
     assert.match(text, /`d537bf00d4d442a1935ceba2fbc664b9ccb497b2`/, path);
   }
 });

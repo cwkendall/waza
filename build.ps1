@@ -27,7 +27,19 @@ if ($LASTEXITCODE -ne 0) {
     $COMMIT = "unknown"
 }
 $BUILD_DATE = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
-$VERSION = if ($env:VERSION) { $env:VERSION } else { "0.1.0" }
+$VERSION = $env:VERSION
+if (-not $VERSION) {
+    $description = git describe --tags --match 'v[0-9]*' --long --dirty 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $description = $description -replace '^v', ''
+    }
+    else {
+        $revision = git describe --always --dirty 2>$null
+        if ($LASTEXITCODE -ne 0) { $revision = "unknown" }
+        $description = "$((Get-Content -Raw version.txt).Trim())-$revision"
+    }
+    $VERSION = "$description-dev"
+}
 
 # List of OS and architecture combinations
 if ($env:PLATFORM) {
