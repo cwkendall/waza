@@ -243,69 +243,88 @@ func loadSkillResources(paths []string) ([]execution.ResourceFile, error) {
 	var resources []execution.ResourceFile
 
 	for _, dir := range paths {
-		root, err := safeio.OpenRoot(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
+		var err error
+		resources, err = loadSkillResourceRoot(dir, seen, resources)
 		if err != nil {
-			return nil, fmt.Errorf("opening skill resource root %q: %w", dir, err)
-		}
-
-		walkErr := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if d.IsDir() {
-				name := d.Name()
-				if path != "." && (strings.HasPrefix(name, ".") || name == "node_modules") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-
-			if !isTextFile(d.Name()) {
-				return nil
-			}
-
-			content, fi, err := root.ReadRegularFile(path, maxResourceFileSize)
-			if errors.Is(err, safeio.ErrFileTooLarge) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if fi.Size() == 0 {
-				return nil
-			}
-
-			if path == "." {
-				return nil
-			}
-			// Use forward slashes for consistent workspace paths.
-			rel := filepath.ToSlash(path)
-			if seen[rel] {
-				return nil
-			}
-
-			seen[rel] = true
-			resources = append(resources, execution.ResourceFile{
-				Path:    rel,
-				Content: content,
-			})
-			return nil
-		})
-		closeErr := root.Close()
-		if walkErr != nil {
-			return nil, fmt.Errorf("walking skill resource root %q: %w", dir, walkErr)
-		}
-		if closeErr != nil {
-			return nil, fmt.Errorf("closing skill resource root %q: %w", dir, closeErr)
+			return nil, err
 		}
 	}
 	return resources, nil
+}
+
+// loadSkillResourceRoot appends the text files under dir that are not yet in
+// seen. A missing dir adds nothing.
+func loadSkillResourceRoot(dir string, seen map[string]bool, resources []execution.ResourceFile) ([]execution.ResourceFile, error) {
+	root, err := safeio.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return resources, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opening skill resource root %q: %w", dir, err)
+	}
+
+	walkErr := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != "." && (strings.HasPrefix(name, ".") || name == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		resource, err := readSkillResource(root, path, d, seen)
+		if resource != nil {
+			resources = append(resources, *resource)
+		}
+		return err
+	})
+	closeErr := root.Close()
+	if walkErr != nil {
+		return nil, fmt.Errorf("walking skill resource root %q: %w", dir, walkErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("closing skill resource root %q: %w", dir, closeErr)
+	}
+	return resources, nil
+}
+
+// readSkillResource reads one non-empty text file that is not oversized and
+// not yet in seen, and marks it seen. It returns nil for a skipped file.
+func readSkillResource(root *safeio.Root, path string, d fs.DirEntry, seen map[string]bool) (*execution.ResourceFile, error) {
+	if !isTextFile(d.Name()) {
+		return nil, nil
+	}
+
+	content, fi, err := root.ReadRegularFile(path, maxResourceFileSize)
+	if errors.Is(err, safeio.ErrFileTooLarge) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() == 0 {
+		return nil, nil
+	}
+
+	if path == "." {
+		return nil, nil
+	}
+	// Use forward slashes for consistent workspace paths.
+	rel := filepath.ToSlash(path)
+	if seen[rel] {
+		return nil, nil
+	}
+
+	seen[rel] = true
+	return &execution.ResourceFile{
+		Path:    rel,
+		Content: content,
+	}, nil
 }
 
 // isTextFile returns true if the file extension looks like a text file that

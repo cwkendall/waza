@@ -206,23 +206,8 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 	if err := writeInt(h, spec.Config.MaxAttempts); err != nil {
 		return "", err
 	}
-	// Only an enabled sandbox contributes to the key, so omitted and disabled
-	// blocks keep the keys computed before sandboxing existed.
-	if sandbox := spec.Config.Sandbox; sandbox != nil && sandbox.Enabled {
-		resolved, err := sandbox.ResolvePaths()
-		if err != nil {
-			return "", fmt.Errorf("resolving sandbox configuration: %w", err)
-		}
-		if err := writeString(h, "native-sandbox-v1"); err != nil {
-			return "", err
-		}
-		sandboxJSON, err := json.Marshal(resolved)
-		if err != nil {
-			return "", fmt.Errorf("marshaling sandbox configuration: %w", err)
-		}
-		if _, err := h.Write(sandboxJSON); err != nil {
-			return "", err
-		}
+	if err := hashSandbox(h, spec.Config.Sandbox); err != nil {
+		return "", err
 	}
 	if err := writeBool(h, spec.Config.TriggerSkillRouting); err != nil {
 		return "", err
@@ -254,23 +239,8 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 		return "", err
 	}
 
-	if len(spec.Hooks.BeforeRun)+len(spec.Hooks.AfterRun)+len(spec.Hooks.BeforeTask)+len(spec.Hooks.AfterTask) > 0 {
-		if err := writeString(h, "hook-inputs-v1"); err != nil {
-			return "", err
-		}
-		hookContextJSON, err := json.Marshal(struct {
-			Hooks  hooks.HooksConfig `json:"hooks"`
-			Inputs map[string]string `json:"inputs"`
-		}{
-			Hooks:  spec.Hooks,
-			Inputs: spec.Inputs,
-		})
-		if err != nil {
-			return "", fmt.Errorf("marshaling hook cache context: %w", err)
-		}
-		if _, err := h.Write(hookContextJSON); err != nil {
-			return "", err
-		}
+	if err := hashHookContext(h, spec); err != nil {
+		return "", err
 	}
 
 	// Include task definition
@@ -325,6 +295,51 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// hashSandbox writes the resolved sandbox policy. Only an enabled sandbox
+// contributes to the key, so omitted and disabled blocks keep the keys
+// computed before sandboxing existed.
+func hashSandbox(h io.Writer, sandbox *models.SandboxConfig) error {
+	if sandbox == nil || !sandbox.Enabled {
+		return nil
+	}
+	resolved, err := sandbox.ResolvePaths()
+	if err != nil {
+		return fmt.Errorf("resolving sandbox configuration: %w", err)
+	}
+	if err := writeString(h, "native-sandbox-v1"); err != nil {
+		return err
+	}
+	sandboxJSON, err := json.Marshal(resolved)
+	if err != nil {
+		return fmt.Errorf("marshaling sandbox configuration: %w", err)
+	}
+	_, err = h.Write(sandboxJSON)
+	return err
+}
+
+// hashHookContext writes the hooks and the inputs they can read, only when
+// the spec declares hooks.
+func hashHookContext(h io.Writer, spec *models.EvalSpec) error {
+	if len(spec.Hooks.BeforeRun)+len(spec.Hooks.AfterRun)+len(spec.Hooks.BeforeTask)+len(spec.Hooks.AfterTask) == 0 {
+		return nil
+	}
+	if err := writeString(h, "hook-inputs-v1"); err != nil {
+		return err
+	}
+	hookContextJSON, err := json.Marshal(struct {
+		Hooks  hooks.HooksConfig `json:"hooks"`
+		Inputs map[string]string `json:"inputs"`
+	}{
+		Hooks:  spec.Hooks,
+		Inputs: spec.Inputs,
+	})
+	if err != nil {
+		return fmt.Errorf("marshaling hook cache context: %w", err)
+	}
+	_, err = h.Write(hookContextJSON)
+	return err
 }
 
 func hashConsumedInputs(h io.Writer, inputs *ConsumedInputs) error {

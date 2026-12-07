@@ -201,13 +201,9 @@ var nativeSandboxRunner executionisolation.NativeSandboxRunner = execution.Nativ
 // nativeSandboxProviderForEvals loads the eval specs and returns the native
 // provider for their sandbox policies.
 func nativeSandboxProviderForEvals(paths []string) (executionisolation.NativeSandboxProvider, error) {
-	specs := make([]*models.EvalSpec, 0, len(paths))
-	for _, path := range paths {
-		spec, err := models.LoadEvalSpec(path)
-		if err != nil {
-			return executionisolation.NativeSandboxProvider{}, fmt.Errorf("failed to load spec: %w", err)
-		}
-		specs = append(specs, spec)
+	specs, err := loadEvalSpecs(paths)
+	if err != nil {
+		return executionisolation.NativeSandboxProvider{}, err
 	}
 	return nativeSandboxProvider(paths, specs), nil
 }
@@ -416,13 +412,9 @@ func admitIsolationSpecs(specPaths []string) error {
 	if gate == nil {
 		return nil
 	}
-	specs := make([]*models.EvalSpec, 0, len(specPaths))
-	for _, path := range specPaths {
-		spec, err := models.LoadEvalSpec(path)
-		if err != nil {
-			return fmt.Errorf("failed to load spec: %w", err)
-		}
-		specs = append(specs, spec)
+	specs, err := loadEvalSpecs(specPaths)
+	if err != nil {
+		return err
 	}
 	report, err := isolationPreflight(gate.ctx, gate.requestPath, gate.hostPath, "", nativeSandboxProvider(specPaths, specs))
 	if err != nil {
@@ -446,31 +438,58 @@ func admitIsolationSpecs(specPaths []string) error {
 		return &ExitCodeError{Code: ExitError, Err: err}
 	}
 	admittedIsolation = report
-	for _, capability := range report.Dimensions {
-		if capability.Effective == executionisolation.EffectiveRestricted {
-			_, _ = fmt.Fprintf(gate.stderr, "isolation: %s restricted (enforced by %s)\n", capability.Dimension, capability.EnforcementSource)
-		}
-	}
+	printRestrictedIsolation(gate.stderr, report)
 	for _, spec := range specs {
 		if err := checkSpecIsolation(spec); err != nil {
 			return err
 		}
 	}
 	if data != nil {
-		if err := distinctReportPath(gate.report, specPaths...); err != nil {
+		if err := publishIsolationReport(gate.report, data, specPaths); err != nil {
 			return &ExitCodeError{Code: ExitError, Err: err}
 		}
-		if err := reportClearOfRunOutputs(gate.report); err != nil {
-			return &ExitCodeError{Code: ExitError, Err: err}
-		}
-		if err := writeIsolationReport(gate.report, data); err != nil {
-			return &ExitCodeError{Code: ExitError, Err: err}
-		}
-		publishedIsolationReport = &struct {
-			path string
-			data []byte
-		}{gate.report, data}
 	}
+	return nil
+}
+
+// loadEvalSpecs loads the eval specs at paths, in order.
+func loadEvalSpecs(paths []string) ([]*models.EvalSpec, error) {
+	specs := make([]*models.EvalSpec, 0, len(paths))
+	for _, path := range paths {
+		spec, err := models.LoadEvalSpec(path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load spec: %w", err)
+		}
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
+// printRestrictedIsolation names each restricted dimension and what enforces it.
+func printRestrictedIsolation(stderr io.Writer, report *executionisolation.Report) {
+	for _, capability := range report.Dimensions {
+		if capability.Effective == executionisolation.EffectiveRestricted {
+			_, _ = fmt.Fprintf(stderr, "isolation: %s restricted (enforced by %s)\n", capability.Dimension, capability.EnforcementSource)
+		}
+	}
+}
+
+// publishIsolationReport writes an admitted report once it is known not to
+// replace a selected eval spec or a run output, and records what it wrote.
+func publishIsolationReport(path string, data []byte, specPaths []string) error {
+	if err := distinctReportPath(path, specPaths...); err != nil {
+		return err
+	}
+	if err := reportClearOfRunOutputs(path); err != nil {
+		return err
+	}
+	if err := writeIsolationReport(path, data); err != nil {
+		return err
+	}
+	publishedIsolationReport = &struct {
+		path string
+		data []byte
+	}{path, data}
 	return nil
 }
 

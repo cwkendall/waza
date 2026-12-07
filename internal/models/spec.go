@@ -135,56 +135,68 @@ type SandboxConfig struct {
 // ResolvePaths expands and canonicalises configured host paths so every
 // consumer uses the same effective sandbox identity and policy.
 func (s SandboxConfig) ResolvePaths() (SandboxConfig, error) {
-	resolve := func(values []string) ([]string, error) {
-		if values == nil {
-			return nil, nil
-		}
-		resolved := make([]string, 0, len(values))
-		for _, value := range values {
-			missingVariable := ""
-			path := os.Expand(value, func(name string) string {
-				expanded, ok := os.LookupEnv(name)
-				if (!ok || expanded == "") && missingVariable == "" {
-					missingVariable = name
-				}
-				return expanded
-			})
-			if missingVariable != "" {
-				return nil, fmt.Errorf("sandbox path %q references unset or empty environment variable %s", value, missingVariable)
-			}
-			if path == "~" || strings.HasPrefix(path, "~/") {
-				home, err := os.UserHomeDir()
-				if err != nil {
-					return nil, fmt.Errorf("resolving sandbox path %q: %w", value, err)
-				}
-				if path == "~" {
-					path = home
-				} else {
-					path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
-				}
-			}
-			if path == "" || !filepath.IsAbs(path) {
-				return nil, fmt.Errorf("sandbox path %q must resolve to an absolute path", value)
-			}
-			canonical, err := filepath.EvalSymlinks(filepath.Clean(path))
-			if err != nil {
-				return nil, fmt.Errorf("sandbox path %q must resolve to an existing path: %w", value, err)
-			}
-			canonical, err = filepath.Abs(canonical)
-			if err != nil {
-				return nil, fmt.Errorf("resolving sandbox path %q: %w", value, err)
-			}
-			resolved = append(resolved, canonical)
-		}
-		return resolved, nil
-	}
 	var err error
-	s.ReadonlyPaths, err = resolve(s.ReadonlyPaths)
+	s.ReadonlyPaths, err = resolveSandboxPathList(s.ReadonlyPaths)
 	if err != nil {
 		return s, err
 	}
-	s.ReadwritePaths, err = resolve(s.ReadwritePaths)
+	s.ReadwritePaths, err = resolveSandboxPathList(s.ReadwritePaths)
 	return s, err
+}
+
+// resolveSandboxPathList resolves every configured path; nil stays nil.
+func resolveSandboxPathList(values []string) ([]string, error) {
+	if values == nil {
+		return nil, nil
+	}
+	resolved := make([]string, 0, len(values))
+	for _, value := range values {
+		canonical, err := resolveSandboxPath(value)
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, canonical)
+	}
+	return resolved, nil
+}
+
+// resolveSandboxPath expands environment variables and a leading ~ in one
+// configured path and returns the canonical absolute path it names.
+func resolveSandboxPath(value string) (string, error) {
+	missingVariable := ""
+	path := os.Expand(value, func(name string) string {
+		expanded, ok := os.LookupEnv(name)
+		if (!ok || expanded == "") && missingVariable == "" {
+			missingVariable = name
+		}
+		return expanded
+	})
+	if missingVariable != "" {
+		return "", fmt.Errorf("sandbox path %q references unset or empty environment variable %s", value, missingVariable)
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolving sandbox path %q: %w", value, err)
+		}
+		if path == "~" {
+			path = home
+		} else {
+			path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
+		}
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		return "", fmt.Errorf("sandbox path %q must resolve to an absolute path", value)
+	}
+	canonical, err := filepath.EvalSymlinks(filepath.Clean(path))
+	if err != nil {
+		return "", fmt.Errorf("sandbox path %q must resolve to an existing path: %w", value, err)
+	}
+	canonical, err = filepath.Abs(canonical)
+	if err != nil {
+		return "", fmt.Errorf("resolving sandbox path %q: %w", value, err)
+	}
+	return canonical, nil
 }
 
 func (s *SandboxConfig) UnmarshalYAML(node *yaml.Node) error {
@@ -776,16 +788,8 @@ func (s *EvalSpec) Validate() error {
 			return err
 		}
 	}
-	if s.CommandMocks != nil {
-		if err := ValidateCommandMocksSchemaVersion(s.SchemaVersion); err != nil {
-			return err
-		}
-		if s.Config.EngineType != "copilot-sdk" {
-			return fmt.Errorf("command_mocks requires executor copilot-sdk")
-		}
-		if err := ValidateCommandMocks(s.CommandMocks); err != nil {
-			return err
-		}
+	if err := s.validateCommandMocks(); err != nil {
+		return err
 	}
 	if err := s.Config.ValidateNativeUserInput(s.SchemaVersion); err != nil {
 		return err
@@ -802,16 +806,8 @@ func (s *EvalSpec) Validate() error {
 			return err
 		}
 	}
-	if s.Config.Sandbox != nil {
-		if err := validateSandboxSchemaVersion(s.SchemaVersion, s.Scenario != ""); err != nil {
-			return err
-		}
-		if s.Config.EngineType != "copilot-sdk" {
-			return fmt.Errorf("sandbox requires executor copilot-sdk")
-		}
-		if s.Config.Sandbox.Enabled && len(s.CommandMocks) > 0 {
-			return fmt.Errorf("sandbox does not support command_mocks")
-		}
+	if err := s.validateSandbox(); err != nil {
+		return err
 	}
 	if s.Config.TrialsPerTask < 1 {
 		return fmt.Errorf("trials_per_task must be at least 1, got %d", s.Config.TrialsPerTask)
@@ -831,6 +827,39 @@ func (s *EvalSpec) SkillsDisabledForTask(taskPaths []string) bool {
 	return s.Config.AllSkillsDisabled() ||
 		(s.Scenario != "" && taskPaths != nil && len(taskPaths) == 0) ||
 		(s.Scenario != "" && strings.TrimSpace(s.SkillName) == "" && len(s.Config.FilteredSkillPaths()) == 0 && len(taskPaths) == 0)
+}
+
+// validateCommandMocks checks eval-level command mocks, which require
+// executor copilot-sdk and a supporting schema version.
+func (s *EvalSpec) validateCommandMocks() error {
+	if s.CommandMocks == nil {
+		return nil
+	}
+	if err := ValidateCommandMocksSchemaVersion(s.SchemaVersion); err != nil {
+		return err
+	}
+	if s.Config.EngineType != "copilot-sdk" {
+		return fmt.Errorf("command_mocks requires executor copilot-sdk")
+	}
+	return ValidateCommandMocks(s.CommandMocks)
+}
+
+// validateSandbox checks a sandbox block: scenario evals on executor
+// copilot-sdk only, and no command mocks when the sandbox is enabled.
+func (s *EvalSpec) validateSandbox() error {
+	if s.Config.Sandbox == nil {
+		return nil
+	}
+	if err := validateSandboxSchemaVersion(s.SchemaVersion, s.Scenario != ""); err != nil {
+		return err
+	}
+	if s.Config.EngineType != "copilot-sdk" {
+		return fmt.Errorf("sandbox requires executor copilot-sdk")
+	}
+	if s.Config.Sandbox.Enabled && len(s.CommandMocks) > 0 {
+		return fmt.Errorf("sandbox does not support command_mocks")
+	}
+	return nil
 }
 
 // validateSandboxSchemaVersion admits sandbox only in scenario evals. Legacy

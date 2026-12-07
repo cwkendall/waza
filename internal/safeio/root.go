@@ -75,25 +75,9 @@ func (r *Root) readRegularFile(path string, maxSize int64, beforeRead func()) ([
 	if err != nil {
 		return nil, nil, err
 	}
-
-	current := ""
-	var checkedInfo fs.FileInfo
-	for i, part := range parts {
-		current = filepath.Join(current, part)
-		info, err := r.root.Lstat(current)
-		if err != nil {
-			return nil, nil, fmt.Errorf("checking path %q: %w", path, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, nil, fmt.Errorf("path %q contains symlink %q", path, current)
-		}
-		if i < len(parts)-1 && !info.IsDir() {
-			return nil, nil, fmt.Errorf("path %q has non-directory component %q", path, current)
-		}
-		if i == len(parts)-1 && !info.Mode().IsRegular() {
-			return nil, nil, fmt.Errorf("path %q is not a regular file", path)
-		}
-		checkedInfo = info
+	checkedInfo, err := r.checkRegularFilePath(path, parts)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	file, err := r.root.Open(cleanPath)
@@ -117,31 +101,66 @@ func (r *Root) readRegularFile(path string, maxSize int64, beforeRead func()) ([
 		beforeRead()
 	}
 
+	content, info, err := readOpenedRegularFile(file, path, maxSize, openedInfo)
+	if err != nil {
+		_ = file.Close()
+		return nil, info, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, nil, fmt.Errorf("closing path %q: %w", path, err)
+	}
+	return content, openedInfo, nil
+}
+
+// checkRegularFilePath walks the root-relative path one component at a time
+// without following symlinks: every component but the last must be a
+// directory, and the last a regular file, whose information it returns.
+func (r *Root) checkRegularFilePath(path string, parts []string) (fs.FileInfo, error) {
+	current := ""
+	var checkedInfo fs.FileInfo
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, err := r.root.Lstat(current)
+		if err != nil {
+			return nil, fmt.Errorf("checking path %q: %w", path, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("path %q contains symlink %q", path, current)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return nil, fmt.Errorf("path %q has non-directory component %q", path, current)
+		}
+		if i == len(parts)-1 && !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("path %q is not a regular file", path)
+		}
+		checkedInfo = info
+	}
+	return checkedInfo, nil
+}
+
+// readOpenedRegularFile reads an opened file up to maxSize and rejects a file
+// that grew beyond it while being read, returning openedInfo with that error.
+// The caller closes the file.
+func readOpenedRegularFile(file *os.File, path string, maxSize int64, openedInfo fs.FileInfo) ([]byte, fs.FileInfo, error) {
 	reader := io.Reader(file)
 	if maxSize > 0 {
 		reader = io.LimitReader(file, maxSize)
 	}
 	content, err := io.ReadAll(reader)
 	if err != nil {
-		_ = file.Close()
 		return nil, nil, fmt.Errorf("reading path %q: %w", path, err)
 	}
 	if maxSize > 0 && int64(len(content)) == maxSize {
 		var overflow [1]byte
 		n, overflowErr := file.Read(overflow[:])
 		if overflowErr != nil && !errors.Is(overflowErr, io.EOF) {
-			_ = file.Close()
 			return nil, nil, fmt.Errorf("checking path %q size limit: %w", path, overflowErr)
 		}
 		if n > 0 {
-			_ = file.Close()
 			return nil, openedInfo, fmt.Errorf("%w: path %q grew beyond limit %d while reading", ErrFileTooLarge, path, maxSize)
 		}
 	}
-	if err := file.Close(); err != nil {
-		return nil, nil, fmt.Errorf("closing path %q: %w", path, err)
-	}
-	return content, openedInfo, nil
+	return content, nil, nil
 }
 
 func validateRelativePath(path string) (string, []string, error) {

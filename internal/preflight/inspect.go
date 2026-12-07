@@ -236,16 +236,7 @@ func discoverTasks(r *Report, spec *models.EvalSpec, base string) ([]*models.Tes
 			if err := task.ValidateForExecutor(spec.Config.EngineType); err != nil {
 				r.add("task.executor", Invalid, path, task.TestID, "", "Task settings are incompatible with the configured executor.", "Use copilot-sdk for command or MCP mocks, user_input_responses, and explicit judge reasoning effort.")
 			}
-			if task.CommandMocks != nil {
-				if err := models.ValidateCommandMocksSchemaVersion(spec.SchemaVersion); err != nil {
-					r.add("task.version", Invalid, path, task.TestID, "", "Task command mocks require a supported enclosing schemaVersion.", "Select schemaVersion 1.3 or newer for legacy command mocks.")
-				}
-				if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled && len(*task.CommandMocks) > 0 {
-					r.add("sandbox.command_mocks", Invalid, path, task.TestID, "",
-						"Command mocks are not supported when the Copilot-native sandbox is enabled.",
-						"Remove task command_mocks or run this evaluation without the sandbox.")
-				}
-			}
+			inspectTaskCommandMocks(r, spec, task, path)
 			inspectTaskUserInput(r, spec, task, path)
 			if len(task.MCPMocks) > 0 {
 				if err := models.ValidateMCPMocksSchemaVersion(spec); err != nil {
@@ -282,6 +273,22 @@ func inspectBlockedTaskMCPMocks(r *Report, spec *models.EvalSpec, data []byte, p
 		inspectMCPMock(r, spec, mock, base, path, declared.ID)
 	}
 	return declared.MCPMocks
+}
+
+// inspectTaskCommandMocks reports task command mocks that the enclosing schema
+// version or sandbox does not support.
+func inspectTaskCommandMocks(r *Report, spec *models.EvalSpec, task *models.TestCase, path string) {
+	if task.CommandMocks == nil {
+		return
+	}
+	if err := models.ValidateCommandMocksSchemaVersion(spec.SchemaVersion); err != nil {
+		r.add("task.version", Invalid, path, task.TestID, "", "Task command mocks require a supported enclosing schemaVersion.", "Select schemaVersion 1.3 or newer for legacy command mocks.")
+	}
+	if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled && len(*task.CommandMocks) > 0 {
+		r.add("sandbox.command_mocks", Invalid, path, task.TestID, "",
+			"Command mocks are not supported when the Copilot-native sandbox is enabled.",
+			"Remove task command_mocks or run this evaluation without the sandbox.")
+	}
 }
 
 func inspectTaskUserInput(r *Report, spec *models.EvalSpec, task *models.TestCase, path string) {

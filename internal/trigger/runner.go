@@ -68,15 +68,24 @@ func (r *Runner) Run(ctx context.Context) (*models.TriggerMetrics, error) {
 	return m, err
 }
 
-func (r *Runner) RunDetailed(ctx context.Context) ([]models.TriggerResult, *models.TriggerMetrics, error) {
+// checkInputs rejects a run whose fixtures, workspace capture or MCP mocks
+// could not be admitted.
+func (r *Runner) checkInputs() error {
 	if r.fixtureErr != nil {
-		return nil, nil, fmt.Errorf("loading trigger fixtures: %w", r.fixtureErr)
+		return fmt.Errorf("loading trigger fixtures: %w", r.fixtureErr)
 	}
 	if err := models.ValidateWorkspaceCapture(r.cfg.Spec(), nil); err != nil {
-		return nil, nil, err
+		return err
 	}
 	if r.mcpError != nil {
-		return nil, nil, fmt.Errorf("trigger MCP mock admission: %w", r.mcpError)
+		return fmt.Errorf("trigger MCP mock admission: %w", r.mcpError)
+	}
+	return nil
+}
+
+func (r *Runner) RunDetailed(ctx context.Context) ([]models.TriggerResult, *models.TriggerMetrics, error) {
+	if err := r.checkInputs(); err != nil {
+		return nil, nil, err
 	}
 
 	var tasks []task
@@ -241,18 +250,7 @@ func (r *Runner) testTrigger(ctx context.Context, prompt string) (*execution.Exe
 	}
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	specDir := r.cfg.SpecDir()
-	filteredSkillPaths := spec.Config.FilteredSkillPaths()
-	skillPaths := utils.ResolvePaths(filteredSkillPaths, specDir)
-	specDirBlocked := utils.IsFilteredPath(specDir, spec.Config.SkillPaths, filteredSkillPaths, specDir)
-	effectiveSkillDirs := append([]string(nil), skillPaths...)
-	if specDir != "" && !specDirBlocked {
-		effectiveSkillDirs = append([]string{specDir}, effectiveSkillDirs...)
-	}
-	requestSkillPaths := skillPaths
-	if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled && specDir != "" && !specDirBlocked {
-		requestSkillPaths = append([]string{specDir}, skillPaths...)
-	}
+	effectiveSkillDirs, requestSkillPaths := triggerSkillDirs(spec, r.cfg.SpecDir())
 	resp, err := execution.ExecuteRecorded(execCtx, r.engine, &execution.ExecutionRequest{
 		Message:           prompt,
 		SkillName:         r.spec.Skill,
@@ -300,6 +298,25 @@ func (r *Runner) testTrigger(ctx context.Context, prompt string) (*execution.Exe
 	return resp, err
 }
 
+// triggerSkillDirs returns the skill directories a trigger test discovers
+// skills from and the skill paths its request carries. The spec directory
+// leads the discovery directories unless skill filtering blocks it; only a
+// sandboxed request also carries it in its skill paths.
+func triggerSkillDirs(spec *models.EvalSpec, specDir string) (effectiveSkillDirs, requestSkillPaths []string) {
+	filteredSkillPaths := spec.Config.FilteredSkillPaths()
+	skillPaths := utils.ResolvePaths(filteredSkillPaths, specDir)
+	specDirBlocked := utils.IsFilteredPath(specDir, spec.Config.SkillPaths, filteredSkillPaths, specDir)
+	effectiveSkillDirs = append([]string(nil), skillPaths...)
+	if specDir != "" && !specDirBlocked {
+		effectiveSkillDirs = append([]string{specDir}, effectiveSkillDirs...)
+	}
+	requestSkillPaths = skillPaths
+	if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled && specDir != "" && !specDirBlocked {
+		requestSkillPaths = append([]string{specDir}, skillPaths...)
+	}
+	return effectiveSkillDirs, requestSkillPaths
+}
+
 // loadFixtureDir recursively walks a fixture directory and returns all files
 // as ResourceFiles. Skips hidden dirs, node_modules, vendor, and binary files.
 // Returns nil if dir is empty or doesn't exist.
@@ -319,13 +336,27 @@ func loadFixtureDir(dir string) ([]execution.ResourceFile, error) {
 		return nil, nil
 	}
 
-	var resources []execution.ResourceFile
 	root, err := safeio.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("opening fixture directory: %w", err)
 	}
+	resources, walkErr := walkFixtureRoot(root)
+	closeErr := root.Close()
+	if walkErr != nil {
+		return nil, fmt.Errorf("walking fixture directory: %w", walkErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("closing fixture directory: %w", closeErr)
+	}
 
-	walkErr := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+	return resources, nil
+}
+
+// walkFixtureRoot returns the fixture files under root, skipping symlinks,
+// hidden directories, node_modules, vendor and files over 1 MB.
+func walkFixtureRoot(root *safeio.Root) ([]execution.ResourceFile, error) {
+	var resources []execution.ResourceFile
+	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -358,15 +389,7 @@ func loadFixtureDir(dir string) ([]execution.ResourceFile, error) {
 		})
 		return nil
 	})
-	closeErr := root.Close()
-	if walkErr != nil {
-		return nil, fmt.Errorf("walking fixture directory: %w", walkErr)
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("closing fixture directory: %w", closeErr)
-	}
-
-	return resources, nil
+	return resources, err
 }
 
 // convertMCPServers converts the eval YAML mcp_servers config (map[string]any)

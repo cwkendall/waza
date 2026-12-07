@@ -138,6 +138,26 @@ func (p NativeSandboxProvider) probeFilesystemPolicy(ctx context.Context, policy
 		return ProbeResult{Inconclusive, "probe name could not be generated"}
 	}
 
+	targets := writableProbeTargets(workspace)
+	if len(targets) == 0 {
+		return ProbeResult{Inconclusive, "the Waza process could not write to any location outside the workspace, so a blocked sandbox write proves nothing"}
+	}
+
+	name := ".waza-isolation-probe-" + token
+	var script strings.Builder
+	fmt.Fprintf(&script, "if : > %s 2>/dev/null; then echo 'WAZA inside ok'; else echo 'WAZA inside fail'; fi\n", shellQuote(name))
+	for i, dir := range targets {
+		fmt.Fprintf(&script, "if : > %s 2>/dev/null; then echo 'WAZA write %d ok'; else echo 'WAZA write %d fail'; fi\n", shellQuote(filepath.Join(dir, name)), i, i)
+	}
+	script.WriteString("echo 'WAZA end'\n")
+	output, runErr := p.Runner.RunShell(ctx, workspace, policy, script.String())
+	return judgeFilesystemProbe(targets, name, output, runErr)
+}
+
+// writableProbeTargets returns the canonical directories outside the
+// workspace and system temp (its parent, the home and current directories)
+// where the Waza process itself can create a file.
+func writableProbeTargets(workspace string) []string {
 	candidates := []string{filepath.Dir(workspace)}
 	if home, err := os.UserHomeDir(); err == nil {
 		candidates = append(candidates, home)
@@ -161,19 +181,12 @@ func (p NativeSandboxProvider) probeFilesystemPolicy(ctx context.Context, policy
 		removeProbe(file)
 		targets = append(targets, dir)
 	}
-	if len(targets) == 0 {
-		return ProbeResult{Inconclusive, "the Waza process could not write to any location outside the workspace, so a blocked sandbox write proves nothing"}
-	}
+	return targets
+}
 
-	name := ".waza-isolation-probe-" + token
-	var script strings.Builder
-	fmt.Fprintf(&script, "if : > %s 2>/dev/null; then echo 'WAZA inside ok'; else echo 'WAZA inside fail'; fi\n", shellQuote(name))
-	for i, dir := range targets {
-		fmt.Fprintf(&script, "if : > %s 2>/dev/null; then echo 'WAZA write %d ok'; else echo 'WAZA write %d fail'; fi\n", shellQuote(filepath.Join(dir, name)), i, i)
-	}
-	script.WriteString("echo 'WAZA end'\n")
-	output, runErr := p.Runner.RunShell(ctx, workspace, policy, script.String())
-
+// judgeFilesystemProbe removes any probe file the sandboxed shell created in
+// targets and maps the result and the shell output to a verdict.
+func judgeFilesystemProbe(targets []string, name, output string, runErr error) ProbeResult {
 	// The host check is authoritative: remove anything the sandbox created.
 	var created []string
 	for _, dir := range targets {
@@ -272,8 +285,13 @@ func (p NativeSandboxProvider) probeNetworkPolicy(ctx context.Context, policy mo
 	script := fmt.Sprintf("if (exec 3<>/dev/tcp/%s/%d) 2>/dev/null; then echo 'WAZA net ok'; else echo 'WAZA net fail'; fi\necho 'WAZA end'\n", address.IP.String(), address.Port)
 	output, runErr := p.Runner.RunShell(ctx, workspace, policy, script)
 	closeListener()
+	return judgeNetworkProbe(address, accepted.Load(), output, runErr)
+}
 
-	if accepted.Load() > 0 || probeLine(output, "net ok") {
+// judgeNetworkProbe maps the connections accepted during the sandboxed probe
+// and its shell output to a verdict.
+func judgeNetworkProbe(address *net.TCPAddr, accepted int64, output string, runErr error) ProbeResult {
+	if accepted > 0 || probeLine(output, "net ok") {
 		return ProbeResult{Violated, "the sandboxed shell connected to " + address.String()}
 	}
 	if runErr != nil {
