@@ -108,13 +108,21 @@ func TestParseAmpStream_AcceptsCRLFAndMissingFinalNewline(t *testing.T) {
 
 // fakeAmpScript records its argv (NUL separated), working directory and child
 // PID next to FAKE_AMP_LOG, then behaves according to FAKE_AMP_MODE. Its first
-// FAKE_AMP_RESETS launches fail with ECONNRESET before writing any line.
+// FAKE_AMP_RESETS launches fail with ECONNRESET before writing any line. When
+// FAKE_AMP_TMP_ROOT is set, archives refuse any cwd not below it.
 const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
 case " $* " in
   *" threads archive "*)
     sleep "${FAKE_AMP_ARCHIVE_SECONDS:-0}"
     echo x >> "$log.archive-attempts"
+    # Like the orb isolation wrapper: the cwd must be a directory below the temp root.
+    if [ -n "$FAKE_AMP_TMP_ROOT" ]; then
+      case "$(pwd -P)" in
+        "$FAKE_AMP_TMP_ROOT"/?*) ;;
+        *) echo "trial workspace must be a directory below $FAKE_AMP_TMP_ROOT" >&2; exit 1 ;;
+      esac
+    fi
     if [ "$(wc -l < "$log.archive-attempts")" -le "${FAKE_AMP_ARCHIVE_FAILURES:-0}" ]; then echo "ECONNRESET" >&2; exit 1; fi
     echo "$*" >> "$log.archive"; pwd -P > "$log.archive-cwd"
     if [ -n "$FAKE_AMP_ARCHIVE_STDERR" ]; then printf '%s\n' "$FAKE_AMP_ARCHIVE_STDERR" >&2; exit 1; fi
@@ -508,12 +516,29 @@ func TestAmpEngine_FinishTrialArchivesThreadAfterLastTurn(t *testing.T) {
 	require.Len(t, calls, 1, "the archive completes before FinishTrial returns")
 	assert.True(t, strings.HasSuffix(calls[0], "threads archive T-success"), calls[0])
 
-	// The archive runs from a neutral directory, not Waza's working directory.
+	// The archive runs from a fresh directory below the temp root, not Waza's
+	// working directory or the temp root itself, and that directory is removed.
 	archiveCwd, err := os.ReadFile(fake.log + ".archive-cwd")
 	require.NoError(t, err)
 	tempDir, err := filepath.EvalSymlinks(os.TempDir())
 	require.NoError(t, err)
-	assert.Equal(t, tempDir, strings.TrimSpace(string(archiveCwd)))
+	cwd := strings.TrimSpace(string(archiveCwd))
+	assert.Equal(t, tempDir, filepath.Dir(cwd))
+	assert.True(t, strings.HasPrefix(filepath.Base(cwd), "waza-amp-archive-"), cwd)
+	assert.NoDirExists(t, cwd)
+}
+
+func TestAmpEngine_FinishTrialArchivePassesIsolationWrapperCwdCheck(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	tempDir, err := filepath.EvalSymlinks(os.TempDir())
+	require.NoError(t, err)
+	t.Setenv("FAKE_AMP_TMP_ROOT", tempDir)
+	log := captureSlog(t)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	engine.FinishTrial(context.Background(), "T-success")
+	assert.Len(t, fake.archiveCalls(), 1, "a wrapper that refuses the temp root itself still archives")
+	assert.NotContains(t, log.String(), "below", "the first archive attempt was not refused")
 }
 
 func TestAmpEngine_FinishTrialLogsFailedArchive(t *testing.T) {

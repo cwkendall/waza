@@ -711,13 +711,19 @@ func archiveAmpThread(parent context.Context, cliPath, settingsPath, threadID st
 func runAmpArchive(parent context.Context, cliPath, settingsPath, threadID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
+	// Run from a fresh directory of our own, never Waza's working directory
+	// (often a repository with its own Amp guidance) or the temp root itself,
+	// which an isolating AMP_CLI_PATH wrapper may refuse as a cwd.
+	dir, err := os.MkdirTemp("", "waza-amp-archive-*")
+	if err != nil {
+		return "", fmt.Errorf("creating amp archive directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
 	cmd := exec.CommandContext(ctx, cliPath, "--settings-file", settingsPath, "threads", "archive", threadID)
-	// Run from a neutral directory instead of inheriting Waza's own working
-	// directory, which may be a repository with its own Amp guidance.
-	cmd.Dir = os.TempDir()
+	cmd.Dir = dir
 	cmd.Env = os.Environ()
 	stderr := &tailBuffer{limit: ampStderrTailBytes}
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	return strings.TrimSpace(stderr.String()), err
 }
