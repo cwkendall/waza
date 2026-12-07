@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	copilot "github.com/github/copilot-sdk/go"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
 	"github.com/microsoft/waza/internal/commandmock"
 	"github.com/microsoft/waza/internal/embedded"
 )
@@ -102,9 +102,9 @@ func SharedClient(opts SharedClientOptions) CopilotClient {
 		return client
 	}
 	if opts.SanitizeEnvironment {
-		conn, ok := clientOptions.Connection.(copilot.StdioConnection)
+		conn, ok := clientOptions.Runtime.(copilot.SpawnedStdioConnection)
 		if !ok {
-			err := fmt.Errorf("sandboxed shared client requires a stdio connection, got %T", clientOptions.Connection)
+			err := fmt.Errorf("sandboxed shared client requires a stdio connection, got %T", clientOptions.Runtime)
 			slog.Error("invalid sandboxed Copilot client configuration", "error", err)
 			return &startupErrorClient{err: err}
 		}
@@ -112,7 +112,7 @@ func SharedClient(opts SharedClientOptions) CopilotClient {
 		slices.Sort(environ)
 		// Hash the exact startup snapshot passed to the SDK, never raw secrets
 		// or a second read of the host environment.
-		fingerprint := sha256.Sum256(fmt.Appendf(nil, "%q\x00%q\x00%q", conn.Path, environ, clientOptions.GitHubToken))
+		fingerprint := sha256.Sum256(fmt.Appendf(nil, "%q\x00%q\x00%q", conn.Path, environ, clientOptions.GitHub.Token))
 		key += fmt.Sprintf("\x00%x", fingerprint)
 		if client, ok := reusableSharedClient(key); ok {
 			return client
@@ -174,7 +174,7 @@ func sharedClientOptions(logLevel string, cliArgs []string, sanitizeEnvironment 
 		return nil, err
 	}
 	conn.Env = env
-	return &copilot.ClientOptions{LogLevel: logLevel, Connection: conn}, nil
+	return newSpawnedClientOptions(logLevel, conn), nil
 }
 
 func clientOptions(logLevel string, cliArgs []string, sanitizeEnvironment bool) (*copilot.ClientOptions, error) {
@@ -185,15 +185,23 @@ func clientOptions(logLevel string, cliArgs []string, sanitizeEnvironment bool) 
 	if sanitizeEnvironment {
 		return copilotClientOptions(logLevel, cliArgs, conn.Path, true), nil
 	}
-	return &copilot.ClientOptions{LogLevel: logLevel, Connection: conn}, nil
+	return newSpawnedClientOptions(logLevel, conn), nil
 }
 
-func clientConnection(cliArgs []string) (copilot.StdioConnection, error) {
-	// SDK v1.0.0: CLIArgs/CLIPath/AutoStart/AutoRestart moved onto the
-	// Connection (StdioConnection) or were removed. AutoStart/AutoRestart
-	// are managed internally by the SDK now. StdioConnection is consumed
-	// by value, so we set Path before assigning it to opts.Connection.
-	conn := copilot.StdioConnection{
+// newSpawnedClientOptions selects the coding-agent runtime over spawned stdio.
+// SDK v2 otherwise defaults to in-process hosting.
+func newSpawnedClientOptions(logLevel string, conn copilot.SpawnedStdioConnection) *copilot.ClientOptions {
+	return &copilot.ClientOptions{
+		Mode:          copilot.ModeCodingAgent,
+		Observability: copilot.ClientObservabilityOptions{LogLevel: logLevel},
+		Runtime:       conn,
+	}
+}
+
+func clientConnection(cliArgs []string) (copilot.SpawnedStdioConnection, error) {
+	// An empty Path would select the SDK's own bundled runtime, so Path is
+	// always resolved explicitly and never falls back to PATH.
+	conn := copilot.SpawnedStdioConnection{
 		Args: append([]string{}, cliArgs...),
 		Env:  os.Environ(),
 	}
@@ -201,10 +209,10 @@ func clientConnection(cliArgs []string) (copilot.StdioConnection, error) {
 	if cliPath := os.Getenv("COPILOT_CLI_PATH"); cliPath != "" {
 		info, err := os.Stat(cliPath)
 		if err != nil {
-			return copilot.StdioConnection{}, fmt.Errorf("COPILOT_CLI_PATH %q is not usable: %w", cliPath, err)
+			return copilot.SpawnedStdioConnection{}, fmt.Errorf("COPILOT_CLI_PATH %q is not usable: %w", cliPath, err)
 		}
 		if info.IsDir() {
-			return copilot.StdioConnection{}, fmt.Errorf("COPILOT_CLI_PATH %q is not usable: path is a directory", cliPath)
+			return copilot.SpawnedStdioConnection{}, fmt.Errorf("COPILOT_CLI_PATH %q is not usable: path is a directory", cliPath)
 		}
 		conn.Path = cliPath
 		slog.Info("using Copilot CLI", "source", "COPILOT_CLI_PATH", "path", cliPath)
@@ -213,7 +221,7 @@ func clientConnection(cliArgs []string) (copilot.StdioConnection, error) {
 
 	cliPath, err := embeddedCLIPath()
 	if err != nil {
-		return copilot.StdioConnection{}, fmt.Errorf("embedded Copilot CLI is unavailable and COPILOT_CLI_PATH is not set; refusing to fall back to PATH: %w", err)
+		return copilot.SpawnedStdioConnection{}, fmt.Errorf("embedded Copilot CLI is unavailable and COPILOT_CLI_PATH is not set; refusing to fall back to PATH: %w", err)
 	}
 	conn.Path = cliPath
 	slog.Info("using Copilot CLI", "source", "embedded", "path", cliPath)
@@ -221,22 +229,19 @@ func clientConnection(cliArgs []string) (copilot.StdioConnection, error) {
 }
 
 func copilotClientOptions(logLevel string, cliArgs []string, cliPath string, sanitizeEnvironment bool) *copilot.ClientOptions {
-	conn := copilot.StdioConnection{
+	conn := copilot.SpawnedStdioConnection{
 		Path: cliPath,
 		Args: append([]string{}, cliArgs...),
 	}
-	opts := &copilot.ClientOptions{
-		LogLevel:   logLevel,
-		Connection: conn,
-	}
+	opts := newSpawnedClientOptions(logLevel, conn)
 	if sanitizeEnvironment {
 		// Environment belongs to the CLI process, not a session. Construct it at
 		// this boundary so sandboxed clients cannot expose arbitrary Waza host
 		// secrets to model-visible tools. GitHub authentication is passed through
 		// the SDK's dedicated channel; persisted login remains available via HOME.
 		conn.Env = sanitizedCLIEnv(os.Environ())
-		opts.Connection = conn
-		opts.GitHubToken = envFirst("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+		opts.Runtime = conn
+		opts.GitHub.Token = envFirst("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 	}
 	return opts
 }
@@ -304,7 +309,7 @@ type startupErrorClient struct {
 	err error
 }
 
-func (c *startupErrorClient) CreateSession(context.Context, *copilot.SessionConfig) (CopilotSession, error) {
+func (c *startupErrorClient) CreateSession(context.Context, *copilot.CreateSessionOptions) (CopilotSession, error) {
 	return nil, c.err
 }
 
@@ -320,7 +325,7 @@ func (c *startupErrorClient) Stop() error {
 	return nil
 }
 
-func (c *startupErrorClient) ResumeSessionWithOptions(context.Context, string, *copilot.ResumeSessionConfig) (CopilotSession, error) {
+func (c *startupErrorClient) ResumeSessionWithOptions(context.Context, string, *copilot.ResumeSessionOptions) (CopilotSession, error) {
 	return nil, c.err
 }
 
@@ -328,7 +333,7 @@ func (c *startupErrorClient) DeleteSession(context.Context, string) error {
 	return c.err
 }
 
-func (c *startupErrorClient) ListModels(context.Context) ([]copilot.ModelInfo, error) {
+func (c *startupErrorClient) ListModels(context.Context) ([]copilot.Model, error) {
 	return nil, c.err
 }
 
@@ -390,8 +395,12 @@ func stopSharedClient(ctx context.Context, client CopilotClient) error {
 	case <-ctx.Done():
 	}
 
-	if force, ok := client.(interface{ ForceStop() }); ok {
-		go force.ForceStop()
+	if canForceStopClient(client) {
+		go func() {
+			if _, err := forceStopClient(client); err != nil {
+				slog.Warn("shared copilot force stop failed")
+			}
+		}()
 	}
 	timer := time.NewTimer(startupCleanupTimeout)
 	defer timer.Stop()

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	copilot "github.com/github/copilot-sdk/go"
-	"github.com/github/copilot-sdk/go/rpc"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 	"github.com/microsoft/waza/internal/models"
 )
 
@@ -29,7 +29,11 @@ func (NativeSandboxProbeRunner) start(ctx context.Context) (*copilot.Client, []s
 		client.ForceStop()
 		return nil, nil, fmt.Errorf("starting Copilot CLI: %w", err)
 	}
-	return client, options.Env, nil
+	var processEnv []string
+	if conn, ok := options.Runtime.(copilot.SpawnedStdioConnection); ok {
+		processEnv = conn.Env
+	}
+	return client, processEnv, nil
 }
 
 func stopProbeClient(client *copilot.Client) {
@@ -92,9 +96,9 @@ func (r NativeSandboxProbeRunner) RunShell(ctx context.Context, workspace string
 		return "", err
 	}
 	defer stopProbeClient(client)
-	session, err := client.CreateSession(ctx, &copilot.SessionConfig{
-		WorkingDirectory:    workspace,
-		OnPermissionRequest: sandboxPermissionHandler(allowAllTools),
+	session, err := client.CreateSession(ctx, &copilot.CreateSessionOptions{
+		WorkingDirectory: workspace,
+		Permissions:      copilot.SessionPermissionOptions{OnRequest: sandboxPermissionHandler(allowAllTools)},
 	})
 	if err != nil {
 		return "", fmt.Errorf("creating probe session: %w", err)

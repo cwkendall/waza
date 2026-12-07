@@ -448,7 +448,7 @@ func admitIsolationSpecs(specPaths []string) error {
 	admittedIsolation = report
 	for _, capability := range report.Dimensions {
 		if capability.Effective == executionisolation.EffectiveRestricted {
-			_, _ = fmt.Fprintf(gate.stderr, "isolation: %s restricted (enforced by %s)\n", capability.Dimension, capability.EnforcementSource) //nolint:errcheck // diagnostics only
+			_, _ = fmt.Fprintf(gate.stderr, "isolation: %s restricted (enforced by %s)\n", capability.Dimension, capability.EnforcementSource)
 		}
 	}
 	for _, spec := range specs {

@@ -10,6 +10,7 @@ import (
 	"github.com/microsoft/waza/internal/execution"
 	"github.com/microsoft/waza/internal/graders"
 	"github.com/microsoft/waza/internal/models"
+	"github.com/microsoft/waza/internal/telemetry"
 )
 
 // checkpointRunner manages per-turn checkpoint evaluation during a multi-turn
@@ -92,8 +93,9 @@ func (cr *checkpointRunner) runForTurn(ctx context.Context, turn int, resp *exec
 		DisplayName: cr.tc.DisplayName,
 		Validators:  cp.Graders,
 	}
+	gradingCtx, endGrading := cr.runner.startTracedGrading(ctx, gCtx, "waza.checkpoint", telemetry.AttrWazaTurnNumber.Int(turn))
 	results, err := graders.RunAll(
-		ctx,
+		gradingCtx,
 		nil, // no spec-level graders at checkpoint boundaries
 		stub,
 		gCtx,
@@ -101,6 +103,7 @@ func (cr *checkpointRunner) runForTurn(ctx context.Context, turn int, resp *exec
 		cr.runner.cfg.Spec().Config.JudgeReasoningEffort,
 		cr.runner.updateSnapshots,
 	)
+	endGrading(err)
 	outcome := models.CheckpointOutcome{
 		AfterTurn:   turn,
 		Status:      models.StatusPassed,
@@ -109,10 +112,10 @@ func (cr *checkpointRunner) runForTurn(ctx context.Context, turn int, resp *exec
 	if err != nil {
 		// Synthesize a single failed-grader entry so downstream consumers
 		// can still see what went wrong, mirroring how runGraders surfaces
-		// errors via resp.ErrorMsg.
-		if outcome.Validations == nil {
-			outcome.Validations = make(map[string]models.GraderResults)
-		}
+		// errors via resp.ErrorMsg. Graders that completed before the error
+		// are kept as unscored partial evidence, never mixed into Validations.
+		outcome.PartialValidations = results
+		outcome.Validations = make(map[string]models.GraderResults, 1)
 		outcome.Validations["_checkpoint_error"] = models.GraderResults{
 			Name:     "_checkpoint_error",
 			Type:     models.GraderKind("checkpoint_error"),

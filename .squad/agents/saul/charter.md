@@ -36,11 +36,16 @@
 
 **If I review others' work:** I check against the style guide and suggest improvements for consistency
 
+## Code is memory
+
+- Prefer refactor > lint rule > test > comment/instruction
+- No workaround without a linked issue and a check.
+
 ## Model
 
-- **Preferred:** gpt-6-luna
-- **Rationale:** Cross-document synthesis, information architecture, and editorial review.
-- **Fallback:** Follow `.squad/model-policy.md`; code-review assignments use Terra.
+- **Preferred:** hydrafusion
+- **Rationale:** Cross-document synthesis and information architecture; editorial review assignments use the review model.
+- **Fallback:** Follow `.squad/model-policy.md`; review model follows that policy.
 
 ## Completion Evidence
 

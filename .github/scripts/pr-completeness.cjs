@@ -41,12 +41,12 @@ const contracts = {
 };
 const browserCommands = { dashboard: ['browser'], site: ['browser', 'chat', 'chat_unavailable'], assurance: ['browser'] };
 const runtimeInputs = Object.freeze([
-  'internal/agentevent', 'internal/commandmock', 'internal/config', 'internal/copilotevents',
+  'internal/agentevent', 'internal/cache', 'internal/commandmock', 'internal/config', 'internal/copilotconfig', 'internal/copilotevents', 'internal/dataset',
   'internal/embedded', 'internal/evidence', 'internal/execution', 'internal/executionbudget', 'internal/faultsequence', 'internal/fixtureliterals',
-  'internal/graders', 'internal/hooks', 'internal/judgeevidence', 'internal/jsonutil',
-  'internal/models', 'internal/pathadmission', 'internal/projectconfig', 'internal/requirements',
+  'internal/failures', 'internal/graders', 'internal/hooks', 'internal/judgeevidence', 'internal/jsonrpc', 'internal/jsonutil',
+  'internal/mcpmock', 'internal/models', 'internal/orchestration', 'internal/pathadmission', 'internal/projectconfig', 'internal/requirements', 'internal/responder', 'internal/rootedfile',
   'internal/scaffold', 'internal/schemaloader', 'internal/skill', 'internal/snapshot',
-  'internal/statistics', 'internal/template', 'internal/testutil/copilotfake', 'internal/tokens', 'internal/usagetelemetry', 'internal/utils', 'schemas',
+  'internal/statistics', 'internal/telemetry', 'internal/template', 'internal/testutil/copilotfake', 'internal/tokens', 'internal/transcript', 'internal/trigger', 'internal/usagetelemetry', 'internal/utils', 'internal/validation', 'internal/workspace', 'schemas',
 ]);
 
 function requireValue(condition, message) {
@@ -139,7 +139,8 @@ function applicability(paths) {
     go: true,
     dashboard: all || backend || modules || matches('web', 'examples/runner') ||
       paths.some((file) => /^\.github\/scripts\/ci-evidence[^/]*$/.test(file)),
-    site: all || matches('site', 'docs', 'README.md', 'CHANGELOG.md', 'version.txt', 'registry.json', 'go.mod', 'cmd/waza/cmd_serve.go', 'schemas', 'internal/embedded',
+    site: all || matches('site', 'docs', 'README.md', 'CHANGELOG.md', 'version.txt', 'extension.yaml', 'registry.json', 'go.mod', 'cmd/waza/cmd_serve.go', 'schemas', 'internal/embedded',
+      'cmd/waza/cmd_run_harbor.go', 'cmd/waza/cmd_run.go', 'cmd/waza/cmd_export.go', 'cmd/waza/cmd_results_import.go',
       'internal/models', 'internal/runneridentity/testdata', 'internal/runnerunit/testdata', 'internal/runnerterminal/testdata',
       'examples', 'Makefile', 'web/playwright.config.ts', 'web/package.json', 'web/package-lock.json', 'web/e2e/runner-negotiation.spec.ts',
       'web/e2e/screenshots.spec.ts', 'web/e2e/release-screenshots.spec.ts',
@@ -459,4 +460,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { applicability, captureReceipt, contracts, createPlan, discoverPlan, evaluate, eventSource, planOutputs, prEventMode, prRouting, producerTitle, receiptArtifactName, runtimeInputs, verifyBrowser };
+module.exports = { applicability, captureReceipt, contracts, createPlan, discoverPlan, evaluate, eventSource, planOutputs, prEventMode, prRouting, producerTitle, receiptArtifactName, runtimeInputs, validatePlan, verifyBrowser };

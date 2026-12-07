@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	copilot "github.com/github/copilot-sdk/go"
-	"github.com/github/copilot-sdk/go/rpc"
 	"github.com/go-viper/mapstructure/v2"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 	"github.com/microsoft/waza/internal/execution"
 	"github.com/microsoft/waza/internal/models"
 	"github.com/microsoft/waza/internal/usagetelemetry"
@@ -323,13 +323,16 @@ func executePromptGrader(ctx context.Context, gradingContext *Context, req *exec
 	}
 	execCtx, cancel := context.WithTimeout(ctx, resolvePromptGraderTimeoutWithRedaction(gradingContext.OutputPresent))
 	defer cancel()
-	resp, err := execution.ExecuteRecorded(execCtx, gradingContext.Executor, req)
+	resp, err := execution.ExecuteRecorded(usagetelemetry.WithModelRole(execCtx, usagetelemetry.ModelRoleJudge), gradingContext.Executor, req)
 	if resp != nil {
 		if gradingContext.RecordResponseUsage != nil {
 			gradingContext.RecordResponseUsage(resp)
 		} else if gradingContext.RecordUsage != nil {
 			gradingContext.RecordUsage(models.SessionDigest{SessionID: resp.SessionID, Usage: resp.Usage})
 		}
+	}
+	if gradingContext.ObserveResponseUsage != nil {
+		gradingContext.ObserveResponseUsage(gradingContext.Executor, req.SessionID, resp)
 	}
 	return resp, err
 }

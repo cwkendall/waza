@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	copilot "github.com/github/copilot-sdk/go"
-	"github.com/github/copilot-sdk/go/rpc"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 	"gopkg.in/yaml.v3"
 
 	"github.com/microsoft/waza/internal/commandmock"
@@ -26,6 +26,7 @@ import (
 	"github.com/microsoft/waza/internal/safeio"
 	"github.com/microsoft/waza/internal/skill"
 	"github.com/microsoft/waza/internal/utils"
+	"github.com/microsoft/waza/internal/workspace"
 )
 
 // errFirstEventTimeout is the cancellation cause used when a session produces no
@@ -186,8 +187,13 @@ type CopilotEngine struct {
 	diagnostics *diagnosticState
 }
 
+// customProviderName names the single BYOK connection built from the
+// COPILOT_* provider environment. SDK v2 resolves unqualified model IDs
+// through Inference.DefaultProvider, so session models stay unqualified.
+const customProviderName = "waza-custom"
+
 type customProviderConfig struct {
-	config *copilot.ProviderConfig
+	config *copilot.NamedProviderConfig
 	host   string
 	err    error
 }
@@ -196,12 +202,43 @@ func (p customProviderConfig) enabled() bool {
 	return p.config != nil && p.err == nil
 }
 
-func (p customProviderConfig) sessionConfig() *copilot.ProviderConfig {
+// session returns the session model selection and inference options. Without
+// a custom provider it carries only the reasoning effort, leaving the session
+// on the default Copilot API path.
+//
+// SDK v2 parses a "/" in a model selection as a provider qualifier, so a
+// custom-provider model name such as "anthropic/claude-sonnet-4" would name
+// an unknown provider. Such names are registered as a provider-local model
+// definition whose WireModel is the original name, and the session selects
+// it by its qualified ID; the provider still receives the configured name.
+func (p customProviderConfig) session(model, reasoningEffort string) (string, copilot.SessionInferenceOptions) {
+	inference := copilot.SessionInferenceOptions{ReasoningEffort: reasoningEffort}
 	if p.config == nil {
-		return nil
+		return model, inference
 	}
 	clone := *p.config
-	return &clone
+	defaultProvider := copilot.String(clone.Name)
+	inference.DefaultProvider = &defaultProvider
+	inference.Providers = []copilot.NamedProviderConfig{clone}
+	if !strings.Contains(model, "/") {
+		return model, inference
+	}
+	localID := strings.ReplaceAll(model, "/", customProviderModelSeparator)
+	inference.Models = []copilot.ProviderModelConfig{{ID: localID, Provider: clone.Name, WireModel: model}}
+	return clone.Name + "/" + localID, inference
+}
+
+// customProviderModelSeparator replaces "/" in provider-local model IDs,
+// which the SDK reserves for provider qualification.
+const customProviderModelSeparator = "__"
+
+// github returns the session GitHub options. A custom provider disables the
+// Copilot API catalog so inference cannot silently fall back to it.
+func (p customProviderConfig) github() copilot.SessionGitHubOptions {
+	if p.config == nil {
+		return copilot.SessionGitHubOptions{}
+	}
+	return copilot.SessionGitHubOptions{Capi: &copilot.CapiSessionOptions{Enabled: copilot.Bool(false)}}
 }
 
 func (p customProviderConfig) applyToUsage(usage *models.UsageStats) {
@@ -236,7 +273,7 @@ func providerFromEnv() customProviderConfig {
 	if err != nil {
 		return customProviderConfig{err: err}
 	}
-	p := &copilot.ProviderConfig{BaseURL: base}
+	p := &copilot.NamedProviderConfig{Name: customProviderName, BaseURL: base}
 	if v := envFirst("COPILOT_PROVIDER", "COPILOT_PROVIDER_TYPE"); v != "" {
 		p.Type = v
 	}
@@ -475,7 +512,7 @@ func (e *CopilotEngine) Initialize(ctx context.Context) error {
 }
 
 // ListModels returns the available models from the Copilot backend.
-func (e *CopilotEngine) ListModels(ctx context.Context) ([]copilot.ModelInfo, error) {
+func (e *CopilotEngine) ListModels(ctx context.Context) ([]copilot.Model, error) {
 	return e.currentClient().ListModels(ctx)
 }
 
@@ -562,7 +599,7 @@ func validateReasoningEffort(ctx context.Context, client CopilotClient, modelID,
 		if model.ID != modelID {
 			continue
 		}
-		if !model.Capabilities.Supports.ReasoningEffort {
+		if supports := model.Capabilities.Supports; supports == nil || supports.ReasoningEffort == nil || !*supports.ReasoningEffort {
 			return fmt.Errorf("model %q does not support reasoning effort; omit reasoning_effort or select a supporting model with waza models", modelID)
 		}
 		if len(model.SupportedReasoningEfforts) == 0 {
@@ -745,34 +782,40 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		skipAmbientRetrieval = copilot.Bool(true)
 		memory = &copilot.MemoryConfiguration{Enabled: false}
 	}
+	sessionModel, inference := e.provider.session(modelID, req.ReasoningEffort)
 
 	if req.SessionID == "" {
 		// Create session with updated API
-		session, err = client.CreateSession(ctx, &copilot.SessionConfig{
-			Model:           modelID,
-			ReasoningEffort: req.ReasoningEffort,
-			Tools:           req.Tools,
-
-			OnPermissionRequest: permRequestCallback,
-			OnUserInputRequest:  req.UserInput.Handler(),
-			AvailableTools:      availableTools,
-			Hooks:               sessionHooks,
-
-			SkillDirectories:                   skillDirs,
-			EnableSkills:                       enableSkills,
-			WorkingDirectory:                   workingDir,
-			SystemMessage:                      systemMessage,
-			Streaming:                          streamingPtr(req.Streaming),
-			MCPServers:                         req.MCPServers,
-			Provider:                           e.provider.sessionConfig(),
-			EnableConfigDiscovery:              enableAmbientDiscovery,
-			EnableFileHooks:                    enableAmbientDiscovery,
-			EnableOnDemandInstructionDiscovery: enableAmbientDiscovery,
-			SkipCustomInstructions:             skipAmbientRetrieval,
-			SkipEmbeddingRetrieval:             skipAmbientRetrieval,
-			EnableSessionStore:                 enableAmbientDiscovery,
-			EnableHostGitOperations:            enableAmbientDiscovery,
-			Memory:                             memory,
+		session, err = client.CreateSession(ctx, &copilot.CreateSessionOptions{
+			Model:     sessionModel,
+			Inference: inference,
+			GitHub:    e.provider.github(),
+			Tools: copilot.SessionToolOptions{
+				Definitions:    req.Tools,
+				AvailableTools: availableTools,
+			},
+			Permissions: copilot.SessionPermissionOptions{OnRequest: permRequestCallback},
+			Interaction: copilot.SessionInteractionOptions{OnUserInputRequest: req.UserInput.Handler()},
+			Hooks: copilot.SessionHookOptions{
+				Handlers:              sessionHooks,
+				EnableRepositoryHooks: enableAmbientDiscovery,
+			},
+			Skills:                copilot.SessionSkillOptions{Directories: skillDirs, Enabled: enableSkills},
+			WorkingDirectory:      workingDir,
+			SystemMessage:         systemMessage,
+			Events:                copilot.SessionEventOptions{Streaming: streamingPtr(req.Streaming)},
+			MCP:                   copilot.SessionMCPOptions{Servers: req.MCPServers},
+			EnableConfigDiscovery: enableAmbientDiscovery,
+			Instructions: copilot.CreateSessionInstructionOptions{
+				OnDemandDiscovery:      enableAmbientDiscovery,
+				SkipCustomInstructions: skipAmbientRetrieval,
+			},
+			State: copilot.SessionStateOptions{
+				SkipEmbeddingRetrieval:  skipAmbientRetrieval,
+				EnableCrossSessionStore: enableAmbientDiscovery,
+				Memory:                  memory,
+			},
+			Git: copilot.SessionGitOptions{EnableHostGitOperations: enableAmbientDiscovery},
 		})
 
 		if err != nil {
@@ -783,32 +826,37 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			return nil, fmt.Errorf("failed to create session: %w", err)
 		}
 	} else {
-		session, err = client.ResumeSessionWithOptions(ctx, req.SessionID, &copilot.ResumeSessionConfig{
-			Model:           modelID,
-			ReasoningEffort: req.ReasoningEffort,
-			Tools:           req.Tools,
-
-			OnPermissionRequest: permRequestCallback,
-			OnUserInputRequest:  req.UserInput.Handler(),
-			AvailableTools:      availableTools,
-			Hooks:               sessionHooks,
-
+		session, err = client.ResumeSessionWithOptions(ctx, req.SessionID, &copilot.ResumeSessionOptions{
+			Model:     sessionModel,
+			Inference: inference,
+			GitHub:    e.provider.github(),
+			Tools: copilot.SessionToolOptions{
+				Definitions:    req.Tools,
+				AvailableTools: availableTools,
+			},
+			Permissions: copilot.SessionPermissionOptions{OnRequest: permRequestCallback},
+			Interaction: copilot.SessionInteractionOptions{OnUserInputRequest: req.UserInput.Handler()},
+			Hooks: copilot.SessionHookOptions{
+				Handlers:              sessionHooks,
+				EnableRepositoryHooks: enableAmbientDiscovery,
+			},
 			// these are the directory for the skill itself.
-			SkillDirectories:                   skillDirs,
-			EnableSkills:                       enableSkills,
-			WorkingDirectory:                   workingDir,
-			SystemMessage:                      systemMessage,
-			Streaming:                          streamingPtr(req.Streaming),
-			MCPServers:                         req.MCPServers,
-			Provider:                           e.provider.sessionConfig(),
-			EnableConfigDiscovery:              enableAmbientDiscovery,
-			EnableFileHooks:                    enableAmbientDiscovery,
-			EnableOnDemandInstructionDiscovery: enableAmbientDiscovery,
-			SkipCustomInstructions:             skipAmbientRetrieval,
-			SkipEmbeddingRetrieval:             skipAmbientRetrieval,
-			EnableSessionStore:                 enableAmbientDiscovery,
-			EnableHostGitOperations:            enableAmbientDiscovery,
-			Memory:                             memory,
+			Skills:                copilot.SessionSkillOptions{Directories: skillDirs, Enabled: enableSkills},
+			WorkingDirectory:      workingDir,
+			SystemMessage:         systemMessage,
+			Events:                copilot.SessionEventOptions{Streaming: streamingPtr(req.Streaming)},
+			MCP:                   copilot.SessionMCPOptions{Servers: req.MCPServers},
+			EnableConfigDiscovery: enableAmbientDiscovery,
+			Instructions: copilot.SessionInstructionOptions{
+				OnDemandDiscovery:      enableAmbientDiscovery,
+				SkipCustomInstructions: skipAmbientRetrieval,
+			},
+			State: copilot.SessionStateOptions{
+				SkipEmbeddingRetrieval:  skipAmbientRetrieval,
+				EnableCrossSessionStore: enableAmbientDiscovery,
+				Memory:                  memory,
+			},
+			Git: copilot.SessionGitOptions{EnableHostGitOperations: enableAmbientDiscovery},
 		})
 
 		if err != nil {
@@ -981,12 +1029,17 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	// When CancelOnSkillInvocation is set, derive a cancellable context so we
 	// can abort SendAndWait as soon as a skill invocation event arrives. This
 	// lets trigger tests terminate early once the skill fires, rather than
-	// waiting for the agent to finish its full turn.
+	// waiting for the agent to finish its full turn. CancelOnSkillName limits
+	// this to the target skill so an unrelated invocation cannot truncate it.
 	if req.CancelOnSkillInvocation {
 		var cancelSkill context.CancelFunc
 		ctx, cancelSkill = context.WithCancel(ctx)
 		cancelSkillCtx = cancelSkill
-		eventsCollector.SetOnSkillInvoked(func(_ SkillInvocation) {
+		cancelOnName := req.CancelOnSkillName
+		eventsCollector.SetOnSkillInvoked(func(si SkillInvocation) {
+			if cancelOnName != "" && !si.MatchesName(cancelOnName) {
+				return
+			}
 			canceledForSkill.Store(true)
 			cancelSkill()
 		})
@@ -996,8 +1049,26 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	// session.shutdown events later during client.Stop(). The usage handler is
 	// stored in e.collectors so we can read final usage after shutdown.
 	var eventsMu sync.Mutex
+	var responseEventID string
+	var responseEventSeen bool
+	turnEventsDrained := make(chan struct{})
+	var turnEventsDrainOnce sync.Once
+	isTurnTerminalEvent := func(event copilot.SessionEvent) bool {
+		switch event.Type() {
+		case copilot.SessionEventTypeSessionIdle, copilot.SessionEventTypeSessionAutopilotStopped, copilot.SessionEventTypeSessionError:
+			return true
+		default:
+			return false
+		}
+	}
 	activity := ActivityObserverFrom(ctx)
 	actorStart := actorStartObserverFrom(ctx)
+	modelEventsActive := true
+	defer func() {
+		eventsMu.Lock()
+		modelEventsActive = false
+		eventsMu.Unlock()
+	}()
 	collectEvent := func(event copilot.SessionEvent) {
 		if activity != nil {
 			switch event.Type() {
@@ -1009,10 +1080,19 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		}
 		eventsMu.Lock()
 		defer eventsMu.Unlock()
+		if modelEventsActive {
+			recordObservedModel(ctx, event)
+		}
 		if actorStart != nil && event.Type() == copilot.SessionEventTypeAssistantTurnStart {
 			actorStart()
 		}
 		eventsCollector.On(event)
+		if responseEventID != "" && event.ID == responseEventID {
+			responseEventSeen = true
+		}
+		if responseEventSeen && isTurnTerminalEvent(event) {
+			turnEventsDrainOnce.Do(func() { close(turnEventsDrained) })
+		}
 	}
 	var sendDiagnostic atomic.Bool
 	finishEvents := func() {}
@@ -1126,12 +1206,45 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	releaseUserInput := req.UserInput.BindTurn(userInputCtx)
 	var retireClient bool
 	NotifyActorDispatch(ctx)
-	_, sessionAbandoned, retireClient, err = sendAndWaitBounded(sendCtx, session, copilot.MessageOptions{
+	sendAndWaitEvent, sessionAbandoned, retireClient, err := sendAndWaitBounded(sendCtx, session, copilot.MessageOptions{
 		Prompt: req.Message,
 		Mode:   string(req.MessageMode),
 	}, func() {
 		e.forceStopClient(client)
 	})
+	var turnEventsDrainFailed bool
+	if err == nil && !sessionAbandoned && sendAndWaitEvent != nil &&
+		sendAndWaitEvent.Type() == copilot.SessionEventTypeAssistantMessage && sendAndWaitEvent.ID != "" {
+		eventsMu.Lock()
+		responseEventID = sendAndWaitEvent.ID
+		for _, event := range eventsCollector.SessionEvents() {
+			if event.ID == responseEventID {
+				responseEventSeen = true
+			}
+			if responseEventSeen && isTurnTerminalEvent(event) {
+				turnEventsDrainOnce.Do(func() { close(turnEventsDrained) })
+				break
+			}
+		}
+		eventsMu.Unlock()
+
+		select {
+		case <-turnEventsDrained:
+		default:
+			drainCtx, cancelDrain := context.WithTimeout(sendCtx, sendCancellationGrace)
+			select {
+			case <-turnEventsDrained:
+			case <-drainCtx.Done():
+				select {
+				case <-turnEventsDrained:
+				default:
+					turnEventsDrainFailed = true
+					err = fmt.Errorf("session event callbacks did not finish: %w", drainCtx.Err())
+				}
+			}
+			cancelDrain()
+		}
+	}
 	cancelUserInput()
 	releaseUserInput()
 	if retireClient {
@@ -1156,6 +1269,8 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			// Surface a distinct, actionable error rather than the opaque
 			// context-canceled / deadline message SendAndWait returns.
 			err = fmt.Errorf("session start timeout: no first turn within %s (engine launched but produced no events): %w", req.FirstEventTimeout, errFirstEventTimeout)
+			errMsg = err.Error()
+		} else if turnEventsDrainFailed {
 			errMsg = err.Error()
 		} else if errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("trial timed out: %w", context.DeadlineExceeded)
@@ -1216,7 +1331,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	var skillInvocations []SkillInvocation
 	var toolCalls []models.ToolCall
 	func() {
-		// SendAndWait may return while the SDK is still delivering an event.
+		// Wait for the terminal callback so all events in the turn are captured.
 		eventsMu.Lock()
 		defer eventsMu.Unlock()
 		finalOutput = joinStrings(eventsCollector.OutputParts())
@@ -1270,7 +1385,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		}
 		if resp.Success {
 			resp.Success = false
-			resp.ErrorMsg = fmt.Sprintf("tool policy violation: %d tool call(s) denied by .agent.md `tools:` policy", len(denials))
+			resp.ErrorMsg = ToolPolicyViolationMessage(len(denials))
 		}
 	}
 
@@ -1306,8 +1421,8 @@ func (e *CopilotEngine) forceStopClient(client CopilotClient) {
 	if !e.ownsClient {
 		return
 	}
-	if force, ok := client.(interface{ ForceStop() }); ok {
-		force.ForceStop()
+	if _, err := forceStopClient(client); err != nil {
+		slog.Warn("copilot force stop failed")
 	}
 }
 
@@ -1970,25 +2085,27 @@ func sessionSandboxConfiguration(workspaceDir string, readonlyDirs []string, con
 	}
 
 	return &rpc.SessionUpdateOptionsParams{
-		SandboxConfig: &rpc.SandboxConfig{
-			Enabled:                    true,
-			AddCurrentWorkingDirectory: copilot.Bool(false),
-			AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
-			Auth: &rpc.SandboxConfigAuth{
-				Gh:  copilot.Bool(config.GHAuth),
-				Git: copilot.Bool(config.GitAuth),
-			},
-			UserPolicy: &rpc.SandboxConfigUserPolicy{
-				Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
-					DeniedPaths:    deniedTempDirs,
-					ReadonlyPaths:  readonlyPaths,
-					ReadwritePaths: readwritePaths,
+		Permissions: &rpc.SessionUpdatePermissionOptions{
+			Sandbox: &rpc.SandboxConfig{
+				Enabled:                    true,
+				AddCurrentWorkingDirectory: copilot.Bool(false),
+				AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
+				Auth: &rpc.SandboxConfigAuth{
+					Gh:  copilot.Bool(config.GHAuth),
+					Git: copilot.Bool(config.GitAuth),
 				},
-				Network: &rpc.SandboxConfigUserPolicyNetwork{
-					AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
-					AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
+				UserPolicy: &rpc.SandboxConfigUserPolicy{
+					Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
+						DeniedPaths:    deniedTempDirs,
+						ReadonlyPaths:  readonlyPaths,
+						ReadwritePaths: readwritePaths,
+					},
+					Network: &rpc.SandboxConfigUserPolicyNetwork{
+						AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
+						AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
+					},
+					Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
 				},
-				Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
 			},
 		},
 	}, &rpc.PermissionsConfigureParams{
@@ -2054,16 +2171,40 @@ func buildSkillSystemMessageChecked(skillDirs []string, skillName string, inject
 // ResolveAgentDefinition uses the same selection and SKILL.md precedence as
 // system-message injection, including nested directories and fallback names.
 func ResolveAgentDefinition(skillDirs []string, skillName string) (string, *skill.AgentFrontmatter, error) {
-	sd, err := findSkillDefinition(skillDirs, skillName)
+	return resolveAgentDefinition(skillDirs, skillName, runtimeDefinitionReader)
+}
+
+// ResolveAgentDefinitionOffline applies ResolveAgentDefinition precedence for
+// static inspection, but reads only regular definitions and reports any
+// unreadable SKILL.md instead of blocking or falling back to agent files.
+func ResolveAgentDefinitionOffline(skillDirs []string, skillName string) (string, *skill.AgentFrontmatter, error) {
+	return resolveAgentDefinition(skillDirs, skillName, offlineDefinitionReader)
+}
+
+func resolveAgentDefinition(skillDirs []string, skillName string, reader definitionReader) (string, *skill.AgentFrontmatter, error) {
+	sd, err := findSkillDefinitionWithReader(skillDirs, skillName, true, reader)
 	if err != nil || sd == nil || !skill.IsAgentFile(sd.Path) {
 		return "", nil, err
 	}
 	fm, _, err := skill.ParseAgentFrontmatter(sd.Content)
 	if err != nil {
-		return "", nil, fmt.Errorf("parsing agent %q: %w", sd.Path, err)
+		return "", nil, &AgentDefinitionParseError{Path: sd.Path, Err: err}
 	}
 	return sd.Path, fm, nil
 }
+
+// AgentDefinitionParseError reports malformed agent frontmatter. Err may quote
+// frontmatter values, so reports that must not disclose them should use Path.
+type AgentDefinitionParseError struct {
+	Path string
+	Err  error
+}
+
+func (e *AgentDefinitionParseError) Error() string {
+	return fmt.Sprintf("parsing agent %q: %v", e.Path, e.Err)
+}
+
+func (e *AgentDefinitionParseError) Unwrap() error { return e.Err }
 
 // ResolveSkillDefinitionPath returns the SKILL.md or agent file selected for
 // skillName with the same discovery used for system-message injection.
@@ -2151,13 +2292,41 @@ func findSkillDefinition(skillDirs []string, skillName string) (*skillDefinition
 	return findSkillDefinitionWithLogging(skillDirs, skillName, true)
 }
 
+// definitionReader reads a definition file. strictSkill reports every SKILL.md
+// read error other than absence instead of falling back to agent files.
+type definitionReader struct {
+	read        func(string) ([]byte, error)
+	strictSkill bool
+}
+
+var (
+	runtimeDefinitionReader = definitionReader{read: readRegularDefinition}
+	offlineDefinitionReader = definitionReader{read: workspace.ReadSkillDefinition, strictSkill: true}
+)
+
+// readRegularDefinition reads a definition file without following a symlinked
+// final component, so sandboxed runs cannot be redirected outside granted roots.
+func readRegularDefinition(path string) (data []byte, err error) {
+	root, err := safeio.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	data, _, err = root.ReadRegularFile(filepath.Base(path), 0)
+	return data, err
+}
+
 func findSkillDefinitionWithLogging(skillDirs []string, skillName string, logRaw bool) (*skillDefinition, error) {
+	return findSkillDefinitionWithReader(skillDirs, skillName, logRaw, runtimeDefinitionReader)
+}
+
+func findSkillDefinitionWithReader(skillDirs []string, skillName string, logRaw bool, reader definitionReader) (*skillDefinition, error) {
 	if skillName == "" {
 		return nil, nil
 	}
 	for _, dir := range skillDirs {
 		// Check direct SKILL.md in this directory
-		sd, err := loadSkillDefinitionWithLogging(dir, logRaw, skillName)
+		sd, err := loadSkillDefinitionWithReader(dir, logRaw, reader, skillName)
 		if err != nil {
 			return nil, err
 		}
@@ -2182,7 +2351,7 @@ func findSkillDefinitionWithLogging(skillDirs []string, skillName string, logRaw
 			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" {
 				continue
 			}
-			sd, err := loadSkillDefinitionWithLogging(filepath.Join(dir, name), logRaw, skillName)
+			sd, err := loadSkillDefinitionWithReader(filepath.Join(dir, name), logRaw, reader, skillName)
 			if err != nil {
 				return nil, err
 			}
@@ -2258,7 +2427,7 @@ func buildInstructionSystemMessage(instructions []InstructionFile) string {
 	return sb.String()
 }
 
-func loadSkillDefinitionWithLogging(dir string, logRaw bool, selectedName ...string) (definition *skillDefinition, err error) {
+func loadSkillDefinitionWithReader(dir string, logRaw bool, reader definitionReader, selectedName ...string) (definition *skillDefinition, err error) {
 	root, err := safeio.OpenRoot(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -2274,7 +2443,10 @@ func loadSkillDefinitionWithLogging(dir string, logRaw bool, selectedName ...str
 	}()
 
 	skillPath := filepath.Join(dir, "SKILL.md")
-	data, _, err := root.ReadRegularFile("SKILL.md", 0)
+	data, err := reader.read(skillPath)
+	if err != nil && reader.strictSkill && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading skill %q: %w", skillPath, err)
+	}
 	if err == nil {
 		content := string(data)
 		name, desc := parseSkillFrontmatter(content)
@@ -2298,14 +2470,14 @@ func loadSkillDefinitionWithLogging(dir string, logRaw bool, selectedName ...str
 	for _, entry := range entries {
 		if !entry.IsDir() && skill.IsAgentFile(entry.Name()) {
 			agentPath := filepath.Join(dir, entry.Name())
-			agentData, _, readErr := root.ReadRegularFile(entry.Name(), 0)
+			agentData, readErr := reader.read(agentPath)
 			if readErr != nil {
 				return nil, fmt.Errorf("reading agent %q: %w", agentPath, readErr)
 			}
 			content := string(agentData)
 			fm, _, parseErr := skill.ParseAgentFrontmatter(content)
 			if parseErr != nil {
-				return nil, fmt.Errorf("parsing agent %q: %w", agentPath, parseErr)
+				return nil, &AgentDefinitionParseError{Path: agentPath, Err: parseErr}
 			}
 			name, desc := fm.Name, fm.Description
 			if name == "" {

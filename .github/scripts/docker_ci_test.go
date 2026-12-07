@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,18 @@ func TestDockerRunnerBuildInputs(t *testing.T) {
 	if !strings.Contains(dockerfile, "AS native-reference") || !strings.Contains(dockerfile, "AS native-bundle-test") {
 		t.Fatal("runner Dockerfile must distinguish the native reference from its test-only harness")
 	}
+	if err := checkNativeFreeGoCommands(dockerfile); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("untagged-go-command", func(t *testing.T) {
+		mutated := strings.Replace(dockerfile, "go test -tags copilot_no_inprocess -c", "go test -c", 1)
+		if mutated == dockerfile {
+			t.Fatal("mutation did not remove a native-free build tag")
+		}
+		if checkNativeFreeGoCommands(mutated) == nil {
+			t.Fatal("an untagged CGO_ENABLED=0 Go command must fail the native-free contract")
+		}
+	})
 	ignore := read(".dockerignore")
 	admission := "!examples/\nexamples/*\n!examples/runner/\nexamples/runner/*\n!examples/runner/unit.json\n!examples/runner/copilot-unit.json\n"
 	if !strings.Contains(ignore, admission) {
@@ -43,8 +56,12 @@ func TestDockerRunnerBuildInputs(t *testing.T) {
 		t.Fatal("Docker context must explicitly admit both native bundle probe sources")
 	}
 	positiveProbe := read(".github/scripts/testdata/native-bundle-probe/positive/main.go")
-	if !strings.Contains(positiveProbe, "copilot-sdk/1.0.112/") {
-		t.Fatal("native bundle positive control must launch the SDK 1.0.34 bundled CLI 1.0.112")
+	if regexp.MustCompile(`copilot-sdk/[0-9]`).MatchString(positiveProbe) || !strings.Contains(positiveProbe, "bundledCLI(") {
+		t.Fatal("native bundle positive control must discover the extracted bundled CLI rather than pin its version")
+	}
+	harnessProbe := read(".github/scripts/testdata/native-bundle-probe/harness/main.go")
+	if !strings.Contains(harnessProbe, `maps.Equal(runnerExecutables, positiveExecutables)`) {
+		t.Fatal("native bundle harness must prove the positive control launched the runner's bundled executable")
 	}
 	if data := read("examples/runner/unit.json"); len(data) == 0 {
 		t.Fatal("runner example is empty")
@@ -111,6 +128,25 @@ func checkDockerRunnerBranches(source []byte) error {
 	}
 	if _, ok := triggers["pull_request"]; ok {
 		return fmt.Errorf("Docker pull requests must run only through the go-ci container caller")
+	}
+	return nil
+}
+
+// checkNativeFreeGoCommands requires every CGO_ENABLED=0 Go build or test to exclude
+// the SDK's in-process FFI, which otherwise links dynamically and fails on musl/scratch.
+func checkNativeFreeGoCommands(dockerfile string) error {
+	commands := 0
+	for _, line := range strings.Split(strings.ReplaceAll(dockerfile, "\r\n", "\n"), "\n") {
+		if !strings.Contains(line, "CGO_ENABLED=0") {
+			continue
+		}
+		commands++
+		if !regexp.MustCompile(`\bgo (build|test) -tags copilot_no_inprocess `).MatchString(line) {
+			return fmt.Errorf("CGO_ENABLED=0 Go command must use -tags copilot_no_inprocess: %s", line)
+		}
+	}
+	if commands == 0 {
+		return fmt.Errorf("runner Dockerfile has no CGO_ENABLED=0 Go commands to inspect")
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 # Waza
 
-A Go CLI for evaluating agent workflows, skills, and custom agents — author repository, CLI, and MCP scenarios, run graded trials, and inspect the evidence.
+A Go CLI for evaluating skills, prompts, agent workflows, and custom agents — author repository, CLI, and MCP scenarios, run graded trials, and inspect the evidence.
 
 📖 **[Getting Started / Docs](https://microsoft.github.io/waza/)**
 
@@ -17,13 +17,41 @@ Function key in the browser. See [scope, privacy, and integration handoff](site/
 → [CI regression gates](site/src/content/docs/guides/ci-cd.mdx).
 Mock success checks the harness, not agent quality or live service safety.
 
-**Version boundary (November 13, 2026):** the published standalone CLI is
-`v0.41.0` ([release](https://github.com/microsoft/waza/releases/tag/v0.41.0)). Scenario authoring, preflight, selected-file evidence,
+**Version boundary (December 2, 2026):** the latest published standalone CLI is
+`v0.42.2` ([release](https://github.com/microsoft/waza/releases/tag/v0.42.2),
+tag `0d704971cf3eb0bd9d9092bf1f5067dbc4b9ca3f`). Scenario authoring, preflight, selected-file evidence,
 assurance profiles, controlled release policies, recorded reliability, and the
 opt-in dashboard Lab were introduced in `v0.39.0` and remain included.
 Install the published binary or run `waza update`; a source build is optional.
 Platform, explicit opt-in, evidence, and paid-call restrictions still apply. See the
-[feature/platform matrix](site/src/content/docs/reference/releases.mdx#upcoming-main-only-capabilities).
+[feature/platform matrix](site/src/content/docs/reference/releases.mdx#feature-availability).
+
+**v0.42.2 adds** unscored `partial_validations` for completed graders before an
+operational grading error, observed-evidence OpenTelemetry trace timing and
+usage events, trigger-probe failure and target-skill fixes, quieter tool-argument
+warnings, Linux runtime-cleanup reporting, and adaptive responders restricted
+to their three decision tools with `waza.responder.decision_calls` telemetry.
+The #1123 responder mitigation is bounded and partial; #1123 remains open. Read the
+[v0.42.2 release notes](https://microsoft.github.io/waza/releases/v0-42-2/)
+and [changelog](CHANGELOG.md#0422---2026-12-02).
+
+**v0.42.1 added** task-generation and scaffold fixes, corrected token-format
+errors, scaffolded trigger reporting, release-pinned generated CI, and the
+Copilot SDK v2 migration with its protocol-4 and optional billing-field
+compatibility limits. Read the
+[v0.42.1 release notes and migration limits](https://microsoft.github.io/waza/releases/v0-42-1/),
+[changelog](CHANGELOG.md#0421---2026-11-30) and
+[release reference](site/src/content/docs/reference/releases.mdx).
+Publication of the standalone CLI does not publish the separately versioned
+azd extension or update its registry; those remain independent release steps.
+
+**v0.42.0 added** execution provenance, component inventories, post-run
+telemetry, resource-budget and isolation contracts, portable external adapters,
+and an operator assurance package. It also includes opt-out product usage
+telemetry and evaluation fixes. Read the
+[v0.42.0 release notes and migration limits](https://microsoft.github.io/waza/releases/v0-42-0/).
+Native sandbox providers (#544/#545) are not included; local signing and host
+capabilities retain explicit unavailable states.
 
 Released in v0.41.0, the [logical execution-attempt embedding API](docs/EXECUTION_ATTEMPTS.md)
 adds immutable reservations and explicit verified reuse without changing
@@ -31,7 +59,7 @@ adds immutable reservations and explicit verified reuse without changing
 record distinct, retry and reuse attempts and print ordered lineage with
 derived [lifecycle state](docs/EXECUTION_LIFECYCLE.md) (cancellation, deadline,
 orphan detection and advisory retry eligibility).
-The main-branch command `runner telemetry` (not yet in a release) derives correlated, payload-free
+The v0.42.0 command `runner telemetry` derives correlated, payload-free
 OpenTelemetry traces, metrics and logs from those documents and exports them as
 OTLP/JSON files or to any OTLP/HTTP collector; see
 [execution telemetry](docs/EXECUTION_TELEMETRY.md).
@@ -101,21 +129,21 @@ Requires Go 1.26+, Git LFS, Make, Node.js 22.23.4+ on the 22.x line or Node.js 2
 Note: due to the use of LFS artifacts you cannot install waza using `go install`. To install waza outside of a normal release, clone the repository:
 
 ```bash
-git clone --branch v0.41.0 https://github.com/microsoft/waza.git
+git clone --branch v0.42.2 https://github.com/microsoft/waza.git
 cd waza
 
 # ensure git LFS-based artifacts are available (for embedded copilot binaries)
 git lfs install
 git lfs pull
 
-make build VERSION=0.41.0
+make build VERSION=0.42.2
 ./waza <waza command line>
 ```
 
-The verified `v0.41.0` tag resolves to
-`d537bf00d4d442a1935ceba2fbc664b9ccb497b2`. Unlike the historical v0.40.1 tags, the
-tag's `version.txt` and `extension.yaml` already carry `0.41.0`.
-`make build` defaults to `VERSION=0.0.0-dev`, so pass `VERSION=0.41.0` explicitly
+The `v0.42.2` tag carries `0.42.2` in `version.txt` and `extension.yaml`,
+unlike the historical v0.40.1 tags. The previous verified `v0.41.0` tag resolves
+to `d537bf00d4d442a1935ceba2fbc664b9ccb497b2`.
+`make build` defaults to `VERSION=0.0.0-dev`, so pass `VERSION=0.42.2` explicitly
 when building this tag. Official release builds inject the version from the
 tag with linker flags. A locally stamped binary is not a verified release asset,
 and does not prove extension registry synchronization.
@@ -140,14 +168,26 @@ azd waza --help
 The extension has its own version and artifact history; a command prefix does
 not establish parity with standalone main. Check `azd waza --version` and
 `azd waza --help` before following examples. The registry currently lists
-through `0.41.0`, matching the separately published `0.41.0` extension artifact.
-The [separate v0.41.0 extension artifact](https://github.com/microsoft/waza/releases/tag/azd-ext-microsoft-azd-waza_0.41.0)
-is published with six platform archives, and this repository's registry and
-version metadata are synchronized to `0.41.0`. The standalone v0.41.0 additions
-are not included in a v0.40.1 extension installation. Artifact publication
-and registry synchronization are separate gates; check the installed version.
-The source URL above follows `main`. The v0.41.0 registry update merged in
-[release-sync PR #987](https://github.com/microsoft/waza/pull/987).
+through `0.42.2`, matching the
+[separately published v0.42.2 extension](https://github.com/microsoft/waza/releases/tag/azd-ext-microsoft-azd-waza_0.42.2).
+The source URL above follows `main`. The v0.42.2 registry update is tracked in
+[release-sync PR #1172](https://github.com/microsoft/waza/pull/1172).
+The previous v0.42.1 registry update is tracked in
+[release-sync PR #1137](https://github.com/microsoft/waza/pull/1137), and the
+v0.42.0 registry update in
+[release-sync PR #1104](https://github.com/microsoft/waza/pull/1104).
+The registry's six URLs and SHA-256 values match the published archives; this
+does not prove execution on all platforms. Publication and registry
+synchronization are separate gates; check the installed version.
+
+The [v0.42.2 patch release](site/src/content/docs/releases/v0-42-2.mdx),
+published December 2, 2026, records its publication evidence and the bounded
+#1123 responder result. The
+[v0.42.1 hotfix](site/src/content/docs/releases/v0-42-1.mdx), published
+November 30, 2026, addresses dogfood reports around task generation, explicit
+scaffold destinations, token formats, trigger reports and generated CI. The
+[repository blog post](docs/blog/v0.42.1-hotfix.md) explains the upgrade
+considerations, and the release article records the publication evidence.
 For supported commands, for example:
 
 ```bash
@@ -170,7 +210,12 @@ Run `waza update` to download and execute the official OS-specific installer aft
 Product usage telemetry is enabled by default in released Waza builds on
 developer machines and is never collected in CI. It records which commands and
 features are used, command and evaluation outcomes, bucketed durations and task
-counts, and basic version, OS, and architecture information. Events include a
+counts, allowlisted live SDK-observed model names and roles (actor, judge,
+responder, or other), and basic version, OS, and architecture information.
+Custom model identifiers are reduced to `other`; configured models alone do
+not prove usage. Model events require collector schema 1.1 support before they
+can appear in analytics; see the [ingestion handoff](docs/USAGE-TELEMETRY.md#model-usage-and-ingestion).
+Events include a
 random, resettable installation identifier; it is pseudonymous, not anonymous.
 
 Telemetry never includes source code, prompts, model outputs, skill or file
@@ -179,8 +224,15 @@ results stay local and are not sent as product analytics. Events are retained
 for 30 days.
 
 To turn it off, use any one of: `WAZA_TELEMETRY_OPTOUT=1`, `DO_NOT_TRACK=1`,
-`--no-telemetry`, `waza telemetry disable`, or `telemetry.disabled: true` in
-`.waza.yaml`. Turning off telemetry does not change any other Waza behavior. Run
+`--no-telemetry`, `waza telemetry disable`, or this nested configuration in
+`.waza.yaml`:
+
+```yaml
+telemetry:
+  disabled: true
+```
+
+Turning off telemetry does not change any other Waza behavior. Run
 `waza telemetry status` to see the current state. See
 [docs/USAGE-TELEMETRY.md](docs/USAGE-TELEMETRY.md) for the closed event
 contract and the
@@ -225,9 +277,16 @@ the absence of transient edits or external side effects.
 
 ### All Commands
 
+For optional containerized execution, see the
+[Harbor integration guide](https://microsoft.github.io/waza/guides/harbor/).
+
 ```bash
 # Build
 make build
+
+# Run through optional Harbor (install: uv tool install harbor; Docker required)
+# Windows/macOS: also pass --verifier-binary <static-Linux-waza-from-this-revision>
+waza run eval.yaml --engine harbor --agent copilot-cli --model gpt-5.3-codex --sandbox docker --n-concurrent 2 -o results.json
 
 # Initialize a project workspace
 waza init [directory]
@@ -291,6 +350,12 @@ waza run examples/code-explainer/eval.yaml --context-dir examples/code-explainer
 
 # Grade output from a previous `waza run --output results.json ...`
 waza grade eval.yaml --results results.json
+
+# Export a single-turn eval as a Harbor dataset (static Linux waza verifier)
+waza export harbor eval.yaml --out ./harbor-tasks
+
+# Import Harbor job rewards and supported ATIF evidence
+waza results import harbor jobs/my-job --dataset ./harbor-tasks -o harbor-results.json
 
 # Compare results across models
 waza compare results-gpt4.json results-sonnet.json
@@ -398,7 +463,7 @@ stdin and stdout) and `copilot-reflect` (paid). Paid adapters and non-mock
 executors require `--allow-paid-calls`. Spend is reported, never capped.
 See [Optimizer Adapters](site/src/content/docs/guides/optimizer-adapters.mdx).
 
-### `waza isolation preflight` (unreleased, v0.42.0)
+### `waza isolation preflight` (available in v0.42.0)
 
 Probe the isolation boundaries a host declaration or the Copilot-native sandbox
 claims (filesystem, environment/secrets, network, subprocesses, remote tools)
@@ -453,7 +518,7 @@ waza runner capabilities
 waza runner negotiate < examples/runner/negotiation.json
 waza runner validate < examples/runner/unit.json
 waza runner run < examples/runner/unit.json
-waza runner budgets   # main-only, after v0.41.0: per-OS budget matrix
+waza runner budgets   # v0.42.0: per-OS budget matrix
 waza runner assurance build  # validate and print the versioned production-integration package
 ```
 
@@ -464,7 +529,7 @@ the package schema, contract schemas, evidence files, and existing Lab guides;
 maintainer guide](docs/PRODUCTION_INTEGRATION_ASSURANCE.md) and [production
 integration assurance site page](https://microsoft.github.io/waza/guides/production-integration-assurance/).
 
-Builds from `main` (after v0.41.0) accept optional request `budgets` (wall time, model
+The v0.42.0 CLI accepts optional request `budgets` (wall time, model
 turns, tool calls, CPU, memory, disk, process count). Limits the host cannot
 enforce are rejected before execution (exit 5, `unsupported_budget`); enforced
 limits that are exceeded end the attempt (`budget_exceeded`), and the terminal
@@ -534,7 +599,7 @@ top-level exit `2` while the preserved completed or reused submission still has
 nested exit `0`.
 See the [checkpoint workflow and limits](site/src/content/docs/guides/immutable-artifacts.mdx#checkpoint-public-source-preview).
 
-**External execution adapters (unreleased, v0.42.0):** `waza runner adapter
+**External execution adapters (available in v0.42.0):** `waza runner adapter
 translate < descriptor.json` translates one external work descriptor offline
 into exactly one public runner call, and `waza runner adapter dispatch --store
 .waza-artifacts < descriptor.json` (or `--endpoint URL`) performs that call once
@@ -545,7 +610,7 @@ configured verifier after a terminal response; the adapter records its state
 but does not authenticate its assertion or change the execution outcome. See
 [portable external execution adapters](site/src/content/docs/guides/runner-adapters.mdx).
 
-**Release qualification (planned for v0.42.0):** the manual `Release
+**Release qualification (available in v0.42.0):** the manual `Release
 Qualification` workflow accepts only the exact current `main` commit and
 uploads evidence and an assurance package to that workflow run. It creates no
 version tag, GitHub Release, or public registry image. The tag release path
@@ -553,16 +618,22 @@ reuses the same validation, binary/image build, attestations, offline
 verification, and evidence packaging before publication. Only the tag-release
 path publishes a versioned runner image and inventory to GHCR.
 
-**Provenance commands (unreleased, planned for v0.42.0):** `waza runner provenance
+**Provenance commands (available in v0.42.0):** `waza runner provenance
 generate` writes a signed in-toto/DSSE bundle binding the canonical request,
 runner image digest, Waza version, runner API, policy, runtime/model, artifact
 chain and terminal outcome; `waza runner provenance verify --bundle DIR
 --public-key KEY.pem` checks it offline (exit 0 verified, 1 failed).
-`waza runner provenance keygen` creates a local Ed25519 key; keyless and
-managed-KMS signing report an explicit unavailable state (exit 5). See
+`waza runner provenance keygen` creates a local Ed25519 key (unchanged default).
+Opt-in `--signer sigstore-keyless` uses GitHub Actions OIDC and public-good
+Fulcio/Rekor; **both generation and offline verification require an independently
+approved `--trusted-root`**, and verification also requires an exact issuer
+and workflow identity policy. The guide includes permissions, root acquisition,
+egress, privacy and a complete workflow example. Signing is not automatic or a
+release requirement; Lab/API verification remains local-key only. Managed-KMS
+signing remains unavailable (exit 5). See
 [execution provenance](docs/EXECUTION_PROVENANCE.md).
 
-**Component inventory commands (unreleased, planned for v0.42.0):** `waza runner
+**Component inventory commands (available in v0.42.0):** `waza runner
 inventory generate` writes a CycloneDX inventory bound to a runner image or
 plugin sha256 digest; `waza runner inventory verify --inventory FILE
 --image-digest sha256:<hex>` (or `--plugin FILE`) checks offline that it
@@ -597,6 +668,8 @@ Inspect eval setup **offline and agent-free** before execution:
 waza preflight eval.yaml
 waza preflight eval.yaml --format json > preflight.json
 waza preflight eval.yaml --strict
+waza preflight --workspace
+waza preflight --workspace --evals-dir evals --eval-file eval.yaml
 ```
 
 Checks schemas, discovered task IDs, local resources/instructions, grader
@@ -605,6 +678,39 @@ and static executor capabilities. It does not initialize an engine, execute
 graders/hooks, launch subprocesses or mock/live servers, fetch dependencies, or
 contact services (including update checks). Credentials and external resulting
 state remain unresolved.
+`--workspace` discovers each skill and resolves its evaluation using the
+project's configured paths, native layout conventions, and filename precedence.
+It also inspects target-free evaluations, such as scenarios, stored directly
+in the evaluations directory or one of its immediate subdirectories.
+Relative configured paths resolve from the project configuration directory;
+`--skills-dir`, `--evals-dir`, and `--eval-file` override the corresponding
+settings in workspace mode. `--skills-dir` also selects the root used to inspect
+required skills when discovery is enabled and no eval-level directories are
+specified; it does not change the configuration used by a later `waza run`.
+If neither skills nor evals are discovered, workspace preflight exits 2 with
+`workspace.empty` and the discovery root. JSON mode writes an empty report
+array to stdout and the structured diagnostic to stderr. A discovered skill
+without an eval retains the empty-report success behavior.
+Implicit `.github/skills` discovery starts at the invocation directory, not
+the configuration root. When a nested invocation would miss a skill candidate
+in the configuration root's `.github/skills`, preflight exits 2 and names that
+root; run from the project root or preflight an explicit eval. Empty directories
+and unrelated resources do not trigger this error.
+Workspace preflight exits 2 for unavailable symlinks encountered during
+discovery rather than reporting an empty inventory. Configured eval filenames
+take precedence over `eval.yaml`; an unselected dangling fallback is ignored,
+including in child suites. Native workspace discovery
+does not follow symlinked skill-scan roots or skill directories; preflight
+reports those unsupported paths. Resolvable resource links without discoverable
+skills and resolvable eval symlinks remain supported. On a discovery error,
+reports for independently discovered evaluations still appear on stdout; the
+error appears on stderr.
+During workspace discovery, linked-directory probes inspect definition
+metadata without reading it. On supported Unix hosts, Waza requests a
+nonblocking open and checks the opened definition is regular. Windows and
+other hosts cannot guarantee a nonblocking open if a path is replaced
+concurrently. These checks do not authenticate paths, guarantee stable
+content, or protect later skill loads.
 Eager schema matchers are guarded before decoding; external schema prerequisites
 remain unresolved and leave the affected inventory incomplete.
 This also covers grader schema files and MCP tool input schemas encountered
@@ -664,6 +770,18 @@ child processes.
 
 Initialize a waza project workspace with separated `skills/` and `evals/` directories. Idempotent — creates only missing files.
 
+When generating a workflow, existing `.waza.yaml` skill and eval paths take
+precedence over discovery; symlinks in those paths must be relative and stay
+inside the project. A symlinked skills root, including an in-project relative
+link, causes generated CI preflight to exit 2; use a regular directory.
+On Windows,
+macOS, and Linux, project and missing-eval
+scaffold writes use a rooted handle to reject symlink escapes; filesystem mounts
+and the separate `new skill` flow are not constrained by this. A failed scaffold
+can leave partial output. In-project eval roots get a `.gitkeep` even when
+populated; commit it (unignore or force-add it if necessary) unless another
+tracked file preserves the directory.
+
 | Flag | Description |
 |------|-------------|
 | `--no-skill` | Skip the first-skill creation prompt |
@@ -671,9 +789,15 @@ Initialize a waza project workspace with separated `skills/` and `evals/` direct
 Creates:
 - `skills/` — Skill definitions directory
 - `evals/` — Evaluation suites directory
-- `.github/workflows/eval.yml` — CI/CD pipeline for running evals on PR
+- `.github/workflows/eval.yml` — CI/CD pipeline for offline preflight on PRs
 - `.gitignore` — Waza-specific exclusions
 - `README.md` — Getting started guide for your project
+
+Before enabling generated live CI, review the
+[credential and artifact warning](https://microsoft.github.io/waza/guides/ci-cd/):
+eval code inherits the Copilot credential, and uploaded results are not
+secret-redacted. Create and verify the protected `waza-agent` environment before
+adding its secret; the workflow's ref condition does not configure that protection.
 
 **Example:**
 ```bash
@@ -819,7 +943,7 @@ Run a prompt through Copilot and generate a task YAML with inferred validators b
 | `--tags <a,b,...>` | Comma-separated tags to attach to the generated task |
 | `--timeout <duration>` | Max time for prompt execution (default: `5m`) |
 | `--overwrite` | Overwrite the output task file if it already exists |
-| `--root <dir>` | Root directory used for skill discovery (default: `.`) |
+| `--root <dir>` | Root directory used for skill discovery (default: `.`). `.waza.yaml` is still located from the working directory, and its configured skill paths stay relative to that file. |
 
 **Example:**
 ```bash
@@ -863,14 +987,14 @@ Run an evaluation benchmark from a spec file.
 | `--model <name>` | | Override model (repeatable for multi-model comparison) |
 | `--recommend` | | Generate heuristic recommendation after multi-model run |
 | `--judge-model <model>` | | Model for LLM-as-judge graders (overrides execution model) |
-| `--session-log` | | Enable session event logging (NDJSON) |
+| `--session-log` | | Enable session event logging (NDJSON); write or close failures warn on stderr without changing the run's exit status |
 | `--session-dir <dir>` | | Directory for session log files (default: current directory) |
 | `--no-summary` | | Skip writing combined summary.json for multi-skill runs |
 | `--update-snapshots` | | Update or create diff grader snapshot files to match current output |
 | `--skip-graders` | | Skip grading (execution only); grade later with `waza grade` |
 | `--keep-workspace` | | Preserve temp workspaces after execution for debugging |
 | `--auto-file-issue` | | Auto-file or update a GitHub issue for failing runs (requires `gh` and `GITHUB_REPOSITORY`) |
-| `--otel-exporter` | | Export OpenTelemetry traces using `otlp`, `stdout`, or `file`. Off by default. See [OpenTelemetry Tracing](https://microsoft.github.io/waza/guides/otel/). |
+| `--otel-exporter` | | Export OpenTelemetry traces using `otlp`, `stdout`, or `file`. Off by default; observed tool spans and explicitly scoped usage/untimed observation events are distinct. See [OpenTelemetry Tracing](https://microsoft.github.io/waza/guides/otel/). |
 | `--otel-endpoint` | | OTLP endpoint (host:port or URL); only used with `--otel-exporter=otlp` |
 | `--otel-headers` | | Comma-separated `key=value` OTLP headers (e.g. for auth) |
 | `--otel-file` | | File path for span JSON when `--otel-exporter=file` |
@@ -958,7 +1082,8 @@ waza run eval.yaml --reporter junit:results.xml
 waza run eval.yaml -o results.json --reporter junit:results.xml
 ```
 
-**Note:** `waza generate` is an alias for `waza new`. Both commands support the same functionality with the `--output-dir` flag for specifying custom output locations.
+Use `waza new` to scaffold skills and evaluations; there is no `waza generate`
+alias. `waza new skill --output-dir` selects an explicit scaffold destination.
 
 ### `waza compare <file1> <file2> [files...]`
 
@@ -1619,6 +1744,72 @@ waza results compare run-20250226-001 run-20250226-002
 waza results compare run-20250226-001 run-20250226-002 --format json
 ```
 
+#### `waza results import harbor <job-dir>`
+
+Convert a [Harbor](https://github.com/harbor-framework/harbor) job directory into waza results JSON so Harbor runs work with the dashboard, `waza compare`, and baselines. Each Harbor trial becomes a run of its task.
+
+- Verifier rewards from each trial's `verifier_result.rewards` become grader results.
+- ATIF trajectories (`agent/trajectory.json`, ATIF v1.0–v1.8) become the run transcript, tool calls, and skill invocations. Transcript graders (`action_sequence`, `behavior`, `tool_constraint`, `tool_calls`, `skill_invocation`, `text`, `json_schema`, and `prompt` with `--judge-model`) run on the host.
+- Grader configuration comes from `--eval` or `--dataset` (the dataset written by `waza export harbor`). Task paths recorded in the job lock are provenance only and are never read.
+- Agent, model, sandbox, Harbor version, and skill digests are recorded under `metadata.harbor`.
+
+Graders an imported trial cannot support, such as `trigger`, workspace graders without a verifier reward, `prompt` with `continue_session`, or `behavior` limits without usage evidence, are reported as unsupported and make the run an error. `--skip-unsupported` records them in `metadata.harbor.skipped_graders` instead.
+
+`program` graders that the Harbor verifier did not score (the default unless exported with `--filesystem-programs`) execute local commands, so they run on the host only with `--eval` (relative paths resolve against the eval directory) or `--programs-dir`. They get the imported output on stdin, the transcript context file, and an empty `WAZA_WORKSPACE_DIR`, because Harbor does not capture the agent workspace.
+
+| Flag | Description |
+|------|-------------|
+| `--eval <path>` | Original `eval.yaml` that supplies grader configuration |
+| `--dataset <dir>` | Exported Harbor dataset directory containing `waza-export.json` metadata |
+| `-o, --output <file>` | Write results JSON to this file (default: stdout) |
+| `--skip-unsupported` | Record unsupported graders as skipped instead of failing the run |
+| `--judge-model <model>` | Model for `prompt` graders; enables host-side judging of the imported output |
+| `--programs-dir <dir>` | Run `program` graders on the host, resolving relative commands and file arguments against this directory (default with `--eval`: the eval directory) |
+
+```bash
+waza results import harbor jobs/my-job --dataset harbor-dataset -o results/harbor.json
+waza compare results/native.json results/harbor.json
+```
+
+### `waza export harbor <eval.yaml>`
+
+See the [Harbor integration guide](https://microsoft.github.io/waza/guides/harbor/)
+for setup, an oracle smoke check, `harbor run --skill`, import, and grader coverage.
+
+Compile single-turn tasks, fixtures and skills into a self-contained Harbor
+dataset. Filesystem graders produce labeled rewards; trajectory-only graders
+are deferred with warnings and preserved in versioned `waza-export.json`
+metadata for host-side grading. Text/JSON-schema graders require an explicit
+`--output-file` artifact, otherwise they are deferred too. Inline code graders
+also require that explicit output projection rather than silently grading an
+empty actor response.
+Program graders are deferred unless `--filesystem-programs` explicitly confirms
+they do not require actor output or transcript/tool context.
+
+```bash
+waza export harbor examples/harbor-export/eval.yaml --out ./harbor-tasks \
+  --output-file report.json --filesystem-programs --solutions-dir examples/harbor-export/solutions
+harbor run --path ./harbor-tasks -a oracle
+harbor run --path ./harbor-tasks -a copilot-cli
+```
+
+Linux uses the current static executable as the verifier. On Windows/macOS,
+cross-compile this revision with `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags copilot_no_inprocess
+-o waza-linux ./cmd/waza` (set environment variables using your shell's syntax),
+then pass `--verifier-binary ./waza-linux`. The dataset needs neither Go nor waza
+on the execution host. Use `--context-dir` to override task/eval fixtures.
+Unsupported execution features fail explicitly, existing output is never
+replaced, and fixtures are copied rather than modified.
+The output parent directory must not be writable by untrusted concurrent processes.
+Keep verifier dependency files inside the eval directory but outside fixtures
+and skills. Verification grades a private regular-file copy of the workspace;
+symlinked and special-file submissions fail explicitly.
+
+See the [CLI reference](https://microsoft.github.io/waza/reference/cli/#waza-export-harbor)
+for flags, metadata fields and compatibility limits. This is a task-format
+conversion to Harbor's native skill discovery, not identical Copilot SDK prompt
+injection or a complete waza verdict from filesystem rewards alone.
+
 ### `waza grade <eval.yaml>`
 
 Run graders against agent output without executing an agent. Designed for standalone grading of previous eval runs.
@@ -2047,7 +2238,15 @@ checks reject group/world-writable cache parents and private children with
 group/other mode bits. These retained-root checks do not certify Windows ACLs,
 cache confidentiality or whole-filesystem ancestry.
 
-A source build currently emits `results.json` at `schemaVersion` `1.9`; published `v0.39.1` writes `1.7`. Version `1.1` added per-turn checkpoints (`runs[].checkpoints[]`, see #358) and the normalized `runs[].tool_events[]` array (`turn`, `sequence`, `tool_call_id`, `tool_name`, `args`, `result`, `success`, `error`, `duration_ms`; see #366). Version `1.2` added `runs[].snapshot_path` for `waza run --snapshot` artifacts (#367) and the eval-level `adversarial:` block consumed by `waza adversarial --spec` (#365). Version `1.3` adds `session_digest.tool_policy_mode` and `tool_policy_denials` (#585). Version `1.4` adds sanitized `runs[].command_invocations` for declarative CLI mocks (#634). Version `1.5` adds `tasks[].stats.pass_rate_ci` and `summary.statistics.success_rate_ci` and `pass_hat_k`, and stops writing `is_significant`. Version `1.6` adds optional `runs[].evidence` and `runs[].requirement_explanations`. Version `1.7` adds optional frozen `runs[].judge_evidence`, metadata-only `runs[].prompt_judging` observations and separate current-regrade `regrade_usage.sessions` for evidence-enabled prompt graders, plus configured live/mocked `runs[].dependency_modes`. Version `1.8` adds optional `runs[].host_lifecycle` model-turn and host shell evidence projected from structured native session events (omitted when unavailable). Version `1.9` adds optional `runs[].user_input_requests` records for native SDK question callbacks (`config.native_user_input`). The saved bundle contains sanitized evidence, whereas API/report metadata does not copy its bodies. See [docs/PRD](docs/PRD.md) and [schema-changes](site/src/content/docs/reference/schema-changes.md) for details.
+A source build currently emits `results.json` at `schemaVersion` `1.9`; published `v0.39.1` writes `1.7`. Version `1.1` added per-turn checkpoints (`runs[].checkpoints[]`, see #358) and the normalized `runs[].tool_events[]` array (`turn`, `sequence`, `tool_call_id`, `tool_name`, `args`, `result`, `success`, `error`, `duration_ms`; see #366). Version `1.2` added `runs[].snapshot_path` for `waza run --snapshot` artifacts (#367) and the eval-level `adversarial:` block consumed by `waza adversarial --spec` (#365). Version `1.3` adds `session_digest.tool_policy_mode` and `tool_policy_denials` (#585). Version `1.4` adds sanitized `runs[].command_invocations` for declarative CLI mocks (#634). Version `1.5` adds `tasks[].stats.pass_rate_ci` and `summary.statistics.success_rate_ci` and `pass_hat_k`, and stops writing `is_significant`. Version `1.6` adds optional `runs[].evidence` and `runs[].requirement_explanations`. Version `1.7` adds optional frozen `runs[].judge_evidence`, metadata-only `runs[].prompt_judging` observations and separate current-regrade `regrade_usage.sessions` for evidence-enabled prompt graders, plus configured live/mocked `runs[].dependency_modes`. Version `1.8` adds optional `runs[].host_lifecycle` model-turn and host shell evidence projected from structured native session events (omitted when unavailable). Version `1.9` adds optional `runs[].user_input_requests` records for native SDK question callbacks (`config.native_user_input`). Version `1.9` writers may also add optional `runs[].partial_validations` (and `checkpoints[].partial_validations`) when a later grader errors: these are the graders that completed first, kept as unscored evidence while `validations`, scores and the error status stay unchanged (#1114). The saved bundle contains sanitized evidence, whereas API/report metadata does not copy its bodies. See [docs/PRD](docs/PRD.md) and [schema-changes](site/src/content/docs/reference/schema-changes.md) for details.
+
+Free-form tool arguments (for example an `apply_patch` patch string) remain in
+`tool_events[].args` and the transcript; they are not converted into invented
+fields in the legacy typed `session_digest.tool_calls[].arguments` projection.
+Valid free-form arguments do not emit a format warning. Projection failures for
+other shapes log tool identity only, not argument contents or decoder errors.
+This is not artifact redaction: inspect results, transcripts, and session logs
+before sharing them.
 
 The dashboard displays these recorded Wilson intervals and pass^k estimates separately from bootstrap weighted-score intervals, with available trial counts. Missing historical statistics show **Not assessed**; readers never infer them from scores or successful outcomes. None of these intervals is a significance test between runs.
 
@@ -2077,6 +2276,8 @@ In v0.40.0, task loading and filter errors are reported before engine startup. T
 Admission also validates selected fixture-backed tool `input_schema` declarations, including eval fixtures needed only by trigger tests. Omitted/null schemas retain the default; whole-tool overrides and genuinely unused fixture metadata remain excluded.
 
 The CLI discovers `trigger_tests.yaml` after `before_run` and before engine startup, and uses that same parsed spec for the trigger phase. Trigger tests use eval-level MCP dependencies, not task overrides: an eval mock's fixtures can be skipped only when every selected task replaces it **and no trigger phase needs it**. Offline preflight applies the same dependency rule without constructing a trigger runner or starting servers. The mock executor synthesizes trigger results without MCP execution. Task filters, `--skip-graders`, `--no-skills`, and task cache hits do not disable trigger tests.
+
+Each trigger probe stops early only when the agent invokes the target skill by name; an unrelated skill invocation lets the probe continue, so a later target invocation still counts and a probe that completes without it is classified as not triggered. Name matching is exact. An invocation that reports only a skill path, or neither a name nor a path, does not end the probe; if the target is not otherwise observed, the probe is reported as an error (incomplete evidence) rather than classified as triggered or not triggered.
 
 Canceling during Copilot SDK startup stops waiting and cleans up partial startup; canceling the original caller after successful startup does not terminate the healthy shared client. Reinitializing a healthy client remains idempotent even with a canceled caller context. A canceled shared startup can be replaced on the next client lookup once its cleanup has succeeded, but global shared-client shutdown still rejects new clients. Custom client factories must unblock `Start` on its lifetime-context cancellation or `ForceStop`; each partial-startup cleanup wait reports an error after its two-second deadline. This bounds caller waiting, not goroutine termination for a noncooperating custom client; pending or failed cleanup remains tracked rather than being treated as completed.
 
@@ -2527,6 +2728,11 @@ inputs:
 ```
 
 After each agent turn the responder either **replies** (the answer is sent back, continuing the conversation), **stops** (the agent is done), or **abstains** — which fails the run with a distinct `abstained` outcome, signalling the brief is too vague. If `max_followups` is reached while the agent is still asking questions, the loop stops with outcome `cap_exhausted` and graders evaluate the final state. Each task carries its own responder, so the same skill can be tested against several target configurations.
+
+The responder can call only its three decision tools. A malformed decision or
+denied tool attempt fails the run even if a later decision is recorded;
+reported execution errors remain in the saved responder reason when a tool is
+denied. `responder_stop` requires an empty object (`{}`).
 
 For complete, copyable scripted and adaptive tasks, see the
 [two-question multi-turn example](site/src/content/docs/guides/eval-yaml.mdx#complete-multi-turn-example).

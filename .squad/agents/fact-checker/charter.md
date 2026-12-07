@@ -76,8 +76,13 @@ Do not invent benchmark rankings, adoption metrics, supported models, or release
 Use `README.md`, `CHANGELOG.md`, `schemas/`, affected `cmd/waza/` commands,
 `site/src/content/docs/`, and the original artifact only as the bounded assignment requires.
 
+## Code is memory
+
+- Prefer refactor > lint rule > test > comment/instruction
+- No workaround without a linked issue and a check.
+
 ## Model
 
-- **Preferred:** gpt-5.6-terra
-- **Rationale:** Evidence-backed verification and explicit counter-hypotheses.
+- **Preferred:** mai-code-2
+- **Rationale:** Review assignment under the review-model policy; evidence-backed verification and explicit counter-hypotheses.
 - **Fallback:** Follow `.squad/model-policy.md`; do not silently substitute a review model.

@@ -16,9 +16,12 @@ on:
       - 'site/**'
       - 'docs/**'
       - 'examples/interop/**'
+      - 'examples/harbor-run/**'
+      - 'examples/harbor-export/**'
       - 'README.md'
       - 'CHANGELOG.md'
       - 'version.txt'
+      - 'extension.yaml'
       - 'registry.json'
       - 'cmd/waza/**'
       - 'internal/**'
@@ -92,9 +95,16 @@ jobs:
               - 'README.md'
               - 'CHANGELOG.md'
               - 'version.txt'
+              - 'extension.yaml'
               - 'registry.json'
               - 'go.mod'
               - 'cmd/waza/cmd_serve.go'
+              - 'cmd/waza/cmd_run_harbor.go'
+              - 'cmd/waza/cmd_run.go'
+              - 'cmd/waza/cmd_export.go'
+              - 'cmd/waza/cmd_results_import.go'
+              - 'examples/harbor-run/**'
+              - 'examples/harbor-export/**'
               - 'internal/embedded/**'
               - 'internal/models/outcome.go'
               - 'internal/models/schema_version.go'
@@ -284,7 +294,7 @@ jobs:
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26'
           cache-dependency-path: go.sum

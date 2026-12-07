@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	copilot "github.com/github/copilot-sdk/go"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
 
 	"github.com/microsoft/waza/internal/agentevent"
 	"github.com/microsoft/waza/internal/copilotevents"
@@ -129,6 +129,15 @@ type ExecutionRequest struct {
 	// detected, avoiding unnecessary wait for the agent to finish its full turn.
 	CancelOnSkillInvocation bool
 
+	// CancelOnSkillName, when non-empty, restricts CancelOnSkillInvocation to
+	// invocations whose reported Name exactly equals this value (see
+	// [SkillInvocation.MatchesName]). Other invocations, including events that
+	// report only a Path, are recorded without ending the turn. Empty keeps
+	// the generic cancel-on-first-invocation behavior. Ignored unless
+	// CancelOnSkillInvocation is true. Omitted when empty so frozen native
+	// CLIENT request bytes captured before this field existed still match.
+	CancelOnSkillName string `json:"CancelOnSkillName,omitempty"`
+
 	// WorkspaceCapturePaths lists grader-relevant files that must be preserved
 	// even when they are inside an otherwise excluded metadata or dependency
 	// directory. Missing paths remain absent rather than failing capture.
@@ -165,6 +174,13 @@ type SkillInvocation struct {
 	Name string
 	// Path of the invoked SKILL.md
 	Path string
+}
+
+// MatchesName reports whether the invocation's reported Name exactly equals
+// name. A Path-only invocation never matches: its skill identity is not
+// resolved from the path.
+func (si SkillInvocation) MatchesName(name string) bool {
+	return name != "" && si.Name == name
 }
 
 // ExecutionResponse represents the result of an execution.
@@ -205,8 +221,11 @@ type ExecutionResponse struct {
 	// usage. Engines that report per-turn usage leave this false.
 	UsageIsCumulative bool
 	UsageRevision     uint64
-	usageAccumulator  *UsageAccumulator
-	GraderSessions    []models.SessionDigest
+	// UsageObservation retains producer-owned presence after an isolated
+	// executor releases its collector. It is not a saved artifact field.
+	UsageObservation *SessionUsageObservation `json:"-"`
+	usageAccumulator *UsageAccumulator
+	GraderSessions   []models.SessionDigest
 
 	// ToolPolicyMode is the effective ToolPolicy mode applied to this
 	// execution ("unrestricted", "deny_all", or "allow_list"), empty when no

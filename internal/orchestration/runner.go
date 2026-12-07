@@ -36,7 +36,7 @@ import (
 	"github.com/microsoft/waza/internal/usagetelemetry"
 	"github.com/microsoft/waza/internal/utils"
 
-	copilot "github.com/github/copilot-sdk/go"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
 )
 
 // responderClassifier classifies an agent message into a responder decision
@@ -1734,18 +1734,11 @@ func (r *EvalRunner) executeAttemptWithRequest(ctx context.Context, tc *models.T
 		}, err)
 	}
 
-	// Open the per-turn span around the initial Execute call. Follow-ups
-	// (executeFollowUps / executeResponderLoop) are children of the task
-	// span, not this turn — they open their own turn spans below — to keep
-	// the hierarchy flat: task → turn(initial) + turn(follow-up) + ...
-	turnCtx, turnSpan := telemetry.StartTurnSpan(ctx, r.telemetry, telemetry.TurnInfo{
-		Number: 1,
-		Trial:  runNum,
-		Kind:   "initial",
-		Model:  r.cfg.Spec().Config.ModelID,
-		Prompt: req.Message,
-	})
-	defer turnSpan.End()
+	// Scope trace baselines to this attempt, shared by its sequential actor turns.
+	if r.telemetry.Enabled() {
+		ctx = context.WithValue(ctx, traceUsageKey{}, make(traceUsageState))
+		ctx = context.WithValue(ctx, traceTrialKey{}, runNum)
+	}
 
 	// Emit agent prompt event before execution
 	if r.verbose {
@@ -1767,9 +1760,12 @@ func (r *EvalRunner) executeAttemptWithRequest(ctx context.Context, tc *models.T
 			ErrorMsg:   err.Error(),
 		}, err)
 	}
-	execCtx, cancelExec := context.WithTimeout(turnCtx, timeout)
+	execCtx, cancelExec := context.WithTimeout(ctx, timeout)
 	diagnosticCategory = "execution"
-	resp, err = r.executeActorRecorded(execCtx, req)
+	resp, err = r.executeTracedActor(execCtx, req, telemetry.TurnInfo{
+		Number: 1, Trial: runNum, Kind: "initial",
+		Model: r.cfg.Spec().Config.ModelID, Prompt: req.Message,
+	})
 	if resp != nil && captureHasExecutionFailure(resp, err) {
 		additionalInfrastructureFailure = true
 	}
@@ -1802,11 +1798,6 @@ func (r *EvalRunner) executeAttemptWithRequest(ctx context.Context, tc *models.T
 	}
 
 	markToolPolicyViolation(resp)
-
-	// Emit child tool_call/model_call spans from the engine response. These
-	// are after-the-fact records (waza only learns about them when Execute
-	// returns) so the spans collapse to a single timestamp under the turn.
-	emitChildSpans(turnCtx, r.telemetry, turnSpan, resp, r.cfg.Spec().Config.ModelID)
 
 	// Emit agent response event after execution
 	if r.verbose {
@@ -1943,17 +1934,23 @@ func (r *EvalRunner) executeAttemptWithRequest(ctx context.Context, tc *models.T
 	} else {
 		var err error
 		diagnosticCategory = "grader"
-		gradersResults, err = r.runGraders(ctx, tc, vCtx)
+		gradingCtx, endGrading := r.startTracedGrading(ctx, vCtx, "waza.grading")
+		gradersResults, err = r.runGraders(gradingCtx, tc, vCtx)
+		endGrading(err)
 
 		if err != nil {
 			return returnWithArtifacts(models.RunResult{
-				RunNumber:      runNum,
-				Prompt:         req.Message,
-				Status:         models.StatusError,
-				DurationMs:     time.Since(startTime).Milliseconds(),
-				ErrorMsg:       "running graders: " + err.Error(),
-				SessionDigest:  r.buildSessionDigest(resp),
-				GraderSessions: resp.GraderSessions,
+				RunNumber:  runNum,
+				Prompt:     req.Message,
+				Status:     models.StatusError,
+				DurationMs: time.Since(startTime).Milliseconds(),
+				ErrorMsg:   "running graders: " + err.Error(),
+				// Completed results are retained as unscored partial evidence;
+				// Validations stays empty so incomplete grading never scores.
+				PartialValidations: gradersResults,
+				Checkpoints:        cps.results(),
+				SessionDigest:      r.buildSessionDigest(resp),
+				GraderSessions:     resp.GraderSessions,
 			}, fmt.Errorf("running graders: %w", err))
 		}
 	}
@@ -2707,11 +2704,9 @@ func (r *EvalRunner) executeFollowUps(ctx context.Context, tc *models.TestCase, 
 			resp.ErrorMsg = fmt.Sprintf("follow-up %d/%d setup failed: %v", i+1, len(tc.Stimulus.FollowUps), err)
 			break
 		}
-		// Wrap each follow-up Execute call in its own turn span so
-		// multi-turn telemetry (tool_call/model_call children) nests
-		// under the right turn. Turn numbers start at 2 because the
-		// initial Execute is turn 1.
-		turnCtx, turnSpan := telemetry.StartTurnSpan(ctx, r.telemetry, telemetry.TurnInfo{
+		// Follow-ups are sibling turns under the task, starting at turn 2.
+		followCtx, cancelFollow := context.WithTimeout(ctx, timeout)
+		followResp, err := r.executeTracedActor(followCtx, followReq, telemetry.TurnInfo{
 			Number:       i + 2,
 			Kind:         "follow_up",
 			Model:        r.cfg.Spec().Config.ModelID,
@@ -2719,13 +2714,8 @@ func (r *EvalRunner) executeFollowUps(ctx context.Context, tc *models.TestCase, 
 			WorkspaceDir: resp.WorkspaceDir,
 			Prompt:       prompt,
 		})
-		followCtx, cancelFollow := context.WithTimeout(turnCtx, timeout)
-		followResp, err := r.executeActorRecorded(followCtx, followReq)
 		cancelFollow()
-		if mergeLaterTurnResponse(resp, followResp, err) {
-			emitChildSpans(turnCtx, r.telemetry, turnSpan, followResp, r.cfg.Spec().Config.ModelID)
-		}
-		turnSpan.End()
+		mergeLaterTurnResponse(resp, followResp, err)
 		if err != nil {
 			resp.ErrorMsg = fmt.Sprintf("follow-up %d/%d failed: %v", i+1, len(tc.Stimulus.FollowUps), err)
 			break
@@ -2854,10 +2844,9 @@ func (r *EvalRunner) sendResponderReply(ctx context.Context, tc *models.TestCase
 		resp.ErrorMsg = fmt.Sprintf("responder reply %d setup failed: %v", turn, err)
 		return false, false
 	}
-	// Wrap the responder reply in its own turn span so its tool_call
-	// and model_call children nest correctly. The initial Execute was
-	// turn 1; each reply is turn 1 + reply_index.
-	turnCtx, turnSpan := telemetry.StartTurnSpan(ctx, r.telemetry, telemetry.TurnInfo{
+	// Responder replies are sibling actor turns, excluding classification.
+	followCtx, cancelFollow := context.WithTimeout(ctx, timeout)
+	followResp, err := r.executeTracedActor(followCtx, followReq, telemetry.TurnInfo{
 		Number:       turn + 1,
 		Kind:         "responder_reply",
 		Model:        r.cfg.Spec().Config.ModelID,
@@ -2865,13 +2854,8 @@ func (r *EvalRunner) sendResponderReply(ctx context.Context, tc *models.TestCase
 		WorkspaceDir: resp.WorkspaceDir,
 		Prompt:       answer,
 	})
-	defer turnSpan.End()
-	followCtx, cancelFollow := context.WithTimeout(turnCtx, timeout)
-	followResp, err := r.executeActorRecorded(followCtx, followReq)
 	cancelFollow()
-	if mergeLaterTurnResponse(resp, followResp, err) {
-		emitChildSpans(turnCtx, r.telemetry, turnSpan, followResp, r.cfg.Spec().Config.ModelID)
-	}
+	mergeLaterTurnResponse(resp, followResp, err)
 	if err != nil {
 		resp.ErrorMsg = fmt.Sprintf("responder reply %d failed: %v", turn, err)
 		return false, false
@@ -3336,7 +3320,7 @@ func markToolPolicyViolation(resp *execution.ExecutionResponse) {
 	}
 	resp.Success = false
 	if resp.ErrorMsg == "" {
-		resp.ErrorMsg = fmt.Sprintf("tool policy violation: %d tool call(s) denied by .agent.md `tools:` policy", len(resp.ToolPolicyDenials))
+		resp.ErrorMsg = execution.ToolPolicyViolationMessage(len(resp.ToolPolicyDenials))
 	}
 }
 

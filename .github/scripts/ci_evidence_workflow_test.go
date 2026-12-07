@@ -188,7 +188,7 @@ func TestCIEvidenceLintVisibilityContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const command = "go test -count=1 -v ./.github/scripts ./.github/scripts/publish-runner-reference-guard ./.github/scripts/verify-runner-reference-guard ./.github/scripts/release-assets-helper"
+	const command = "go test -count=1 -v ./.github/scripts ./.github/scripts/publish-runner-reference-guard ./.github/scripts/verify-runner-reference-guard ./.github/scripts/release-assets-helper ./.github/scripts/complexity"
 	check := func(source []byte) error {
 		var workflow releaseWorkflow
 		if err := yaml.Unmarshal(source, &workflow); err != nil {
@@ -222,6 +222,7 @@ func TestCIEvidenceLintVisibilityContract(t *testing.T) {
 		{command, strings.Replace(command, " -v", " -v -list .", 1)},
 		{command, strings.Replace(command, " -count=1", "", 1)},
 		{command, "go test -count=1 -v ./.github/scripts"},
+		{command, strings.TrimSuffix(command, " ./.github/scripts/complexity")},
 		{"      - name: Test Go workflow trigger selection\n", "      - name: Test Go workflow trigger selection\n        if: false\n"},
 		{"      - name: Test Go workflow trigger selection\n", "      - name: Test Go workflow trigger selection\n        continue-on-error: true\n"},
 		{"'Lint' }}\n    if: " + goValidationIf + "\n", "'Lint' }}\n    if: false\n"},
@@ -308,7 +309,7 @@ func checkNativeEvidence(source, script []byte) error {
 	for _, required := range []string{
 		`node "$scripts/ci-evidence.cjs" init-go "$profile.evidence.json"`,
 		`go test -race -covermode=atomic -list . "$package"`,
-		`go test -count=1 -json -v -race -timeout=30m -coverprofile="$profile" -covermode=atomic`,
+		`go test -count=1 -json -v=test2json -race -timeout=30m -coverprofile="$profile" -covermode=atomic`,
 		`-run "^($pattern)$" "$package" |`,
 		`CI_EVIDENCE_INVENTORY_SCOPE=names node "$scripts/ci-evidence.cjs" go`,
 		`"$profile.evidence.json" "$profile.all" "$profile.selected"`,
@@ -590,6 +591,7 @@ func TestCIEvidenceWorkflowContracts(t *testing.T) {
 		}
 	}
 	for _, mutation := range [][2]string{
+		{"-v=test2json", "-v"},
 		{"-count=1 -json", "-json"},
 		{"-count=1 -json", "-count=1"},
 		{`-run "^($pattern)$"`, `-run "^TestOnly$"`},

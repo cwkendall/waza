@@ -50,7 +50,7 @@ func TestIsolationPreflightCommandReportsDiscoveryAndRejection(t *testing.T) {
 	reject.SetOut(&rejected)
 	reject.SetArgs([]string{"isolation", "preflight", "--request", request, "--host", host, "-o", output})
 	err = reject.Execute()
-	exitErr, ok := err.(*ExitCodeError)
+	exitErr, ok := errors.AsType[*ExitCodeError](err)
 	require.True(t, ok, "expected exit code error, got %v", err)
 	require.Equal(t, ExitTestFailed, exitErr.Code)
 	saved, err := os.ReadFile(output)
@@ -64,7 +64,7 @@ func TestIsolationPreflightCommandReportsDiscoveryAndRejection(t *testing.T) {
 	invalid.SetOut(&bytes.Buffer{})
 	invalid.SetArgs([]string{"isolation", "preflight", "--request", host})
 	err = invalid.Execute()
-	exitErr, ok = err.(*ExitCodeError)
+	exitErr, ok = errors.AsType[*ExitCodeError](err)
 	require.True(t, ok)
 	require.Equal(t, ExitError, exitErr.Code)
 	require.ErrorIs(t, err, executionisolation.ErrInvalid)
@@ -262,7 +262,7 @@ func TestCheckSpecIsolationRejectsMCPServerEnv(t *testing.T) {
 	})
 	err := checkSpecIsolation(spec)
 	require.ErrorContains(t, err, "mcp_servers cased, tools set environment variables")
-	exitErr, ok := err.(*ExitCodeError)
+	exitErr, ok := errors.AsType[*ExitCodeError](err)
 	require.True(t, ok)
 	require.Equal(t, ExitError, exitErr.Code)
 }
@@ -487,6 +487,11 @@ func TestRunAdmitsIsolationFromSelectedEvalSandboxes(t *testing.T) {
 		t.Cleanup(resetRunGlobals)
 		runner := &denyingNativeRunner{}
 		nativeSandboxRunner = runner
+		previousEngine := newRunEngine
+		t.Cleanup(func() { newRunEngine = previousEngine })
+		newRunEngine = func(models.Config) (execution.AgentEngine, error) {
+			return execution.NewMockEngine("test-model"), nil
+		}
 		executed := false
 		newBenchmarkRunner = func(*config.EvalConfig, execution.AgentEngine, ...orchestration.RunnerOption) benchmarkRunner {
 			executed = true

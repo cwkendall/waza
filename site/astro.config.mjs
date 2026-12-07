@@ -32,6 +32,10 @@ export default defineConfig({
 			customCss: ['./src/styles/custom.css'],
 			sidebar: [
 				{
+					label: 'Overview',
+					slug: 'overview',
+				},
+				{
 					label: 'Concepts and Learning Path',
 					slug: 'concepts',
 				},
@@ -65,6 +69,7 @@ export default defineConfig({
 						{ label: 'Controlled comparisons', slug: 'guides/controlled-comparisons' },
 						{ label: 'Preserving Existing Workflows', slug: 'guides/compatibility' },
 						{ label: 'External Assertion Interoperability', slug: 'guides/external-interoperability' },
+						{ label: 'Harbor Integration', slug: 'guides/harbor' },
 						{ label: 'Optimizer Adapters', slug: 'guides/optimizer-adapters' },
 						{ label: 'Runner Contract & API', slug: 'guides/runner-contract' },
 						{ label: 'Runner Logical Identities', slug: 'guides/runner-identities' },
@@ -109,6 +114,9 @@ export default defineConfig({
 							label: 'Releases',
 							items: [
 								{ label: 'Overview & downloads', slug: 'reference/releases' },
+								{ label: 'Waza v0.42.2', slug: 'releases/v0-42-2' },
+								{ label: 'Waza v0.42.1', slug: 'releases/v0-42-1' },
+								{ label: 'Waza v0.42.0', slug: 'releases/v0-42-0' },
 								{ label: 'Waza v0.41.0', slug: 'releases/v0-41-0' },
 								{ label: 'Waza v0.40.1', slug: 'releases/v0-40-1' },
 								{ label: 'Waza v0.40.0', slug: 'releases/v0-40-0' },

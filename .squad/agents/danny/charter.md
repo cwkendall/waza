@@ -42,9 +42,14 @@ create external announcements, upload artifacts, or claim to speak for a person 
 organization without approval for that specific outbound action. A request to draft
 is not permission to publish. Do not expose private prompts, customer data, or team logs.
 
+## Code is memory
+
+- Prefer refactor > lint rule > test > comment/instruction
+- No workaround without a linked issue and a check.
+
 ## Model
 
-- **Preferred:** gpt-6-luna
+- **Preferred:** hydrafusion
 - **Rationale:** Audience-aware synthesis and concise technical communication.
 - **Fallback:** Follow `.squad/model-policy.md`.
 

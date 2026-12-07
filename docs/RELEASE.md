@@ -5,6 +5,16 @@ validation contract is `.github/workflows/release-validation.yml`; the reusable
 qualification contract is `.github/workflows/release-qualification.yml`.
 Every publisher must use the exact source SHA that completed qualification.
 
+## v0.42.1 dogfood hotfix
+
+The [hotfix article](../site/src/content/docs/releases/v0-42-1.mdx) tracks the
+candidate fixes and migration guidance. Keep its publication status, the
+changelog, README and site download reference consistent with verified release
+state. Existing generated CI files are not automatically rewritten by an
+upgrade. Qualify the final merged source before tagging, then validate the
+actual published binaries and extension archives; a same-source rebuild does
+not establish that the distributed packages ran.
+
 The tag workflow retains GitHub's success-only dependency conditions for each
 builder and publisher. Required validation and evidence-verification steps may
 not be skipped or tolerate failures; workflow regression controls exercise those
@@ -52,6 +62,17 @@ them offline, and uploads the evidence and workflow-linked assurance package
 only to that workflow run. This candidate path has read-only repository
 permissions plus attestation permissions; it creates no version tag, GitHub
 Release assets, or public registry image.
+
+Candidate admission, tag admission and runner-image publication use the same
+version check (`.github/scripts/release_version_check.sh`). The supported
+profile is `major.minor.patch` (unsigned 64-bit components, no leading zeroes)
+with an optional dot-separated alphanumeric prerelease such as `0.42.1-rc.1`;
+numeric prerelease identifiers also cannot have leading zeroes. Build metadata
+(`+build.2`) and internal prerelease hyphens are not supported by this shared
+candidate/tag profile. Versions are limited to 127 ASCII bytes: the publisher
+uses the unchanged `v`-prefixed version as an OCI tag, which forbids `+` and is
+limited to 128 bytes. Qualification does not admit a broader version syntax
+than publication.
 
 Qualification consumes the exact-source dashboard artifact produced by release
 validation and rechecks its manifest and installed output before building. It
@@ -492,19 +513,93 @@ tip is the same registry sync (single parent at the validated release commit
 and an identical tree); it then creates the registry-sync PR if none exists, or
 reports the existing PR. Any other existing branch fails the job with the
 branch left unchanged; publish a new version or inspect it manually.
-Generated PRs preserve the repository template and Copilot commit trailer.
-PR-creation failure reports the created branch and fails rather than claiming
-the complete release succeeded.
+Generated PRs preserve the repository template, an Agent assessment at the exact
+sync commit, and the Copilot commit trailer. The publisher uploads a required
+`registry-sync-RUN_ID-PRODUCER_ATTEMPT` handoff artifact after exclusive branch
+admission. It contains `request.json`, `pr-body.md`, and operator instructions;
+it contains no credentials.
+
+### Policy-restricted registry-sync handoff
+
+The separate **Registry sync PR** job downloads only that run's named producer
+attempt, with its own 40-minute job budget, a 35-minute step budget, and a
+30-minute polling deadline. Packaging retains its independent 45-minute budget,
+so slow packaging cannot consume the PR wait. Re-running only this verification
+job can reuse the recorded producer attempt; it never re-runs publication.
+Its checkout is the exact release source without persisted Git credentials.
+
+The verifier first queries all PR pages. It accepts exactly one **open** PR with
+the expected same-repository head/base, immutable sync SHA, title and supplied
+body (normalizing CRLF and trailing whitespace only). A closed/merged PR,
+multiple PRs, wrong repository/ref/SHA/body, changed remote branch, malformed
+response, or API failure stops the job; the ref is rechecked before success.
+Do not merge the PR or delete its branch while this verification is pending.
+This is point-in-time verification, not a lock on future branch or PR edits.
+
+If no PR exists, the workflow attempts creation once. Only the explicit
+`GitHub Actions is not permitted to create or approve pull requests` policy
+denial enters the authorized-operator wait; other create errors fail, and
+uncertain writes are not retried. A successful create command is not evidence
+of a PR: the same API verification must pass.
+
+When that policy denial appears, an authorized maintainer must:
+
+1. Download `registry-sync-RUN_ID-PRODUCER_ATTEMPT` from the Release run into a
+   new local directory. Its `README.md` has exact `gh run download`, `gh api`,
+   and `gh pr create` commands with the repository/host and admitted head/base.
+2. Verify `request.json` against the release run/source, the remote branch's
+   exact SHA, and the commit's single source parent. Review registry package
+   URLs/digests against the already-published extension and provenance.
+3. Use their own authorized account to create the PR from `release/vX.Y.Z`
+   to `main`, with the exact title and `pr-body.md`. Do not push another commit,
+   replace refs, edit the supplied body, change repository permissions, or
+   give credentials to Actions. A coding session needs explicit authorization
+   for that different-head CLI operation; the app's native PR tool cannot
+   select a head other than its own session branch.
+
+The waiting workflow records the verified PR number, URL, exact head/source,
+producer attempt and verification attempt in
+`registry-sync-receipt-RUN_ID-VERIFICATION_ATTEMPT/receipt.json`. It does not
+report success without the actual PR and receipt upload. Its logs and summary
+distinguish the handoff request from verified completion. No product telemetry
+or consent settings are changed; these are release-job evidence only.
+
+A timeout remains a failed release even if packages are public. Inspect all
+publication and PR state first. If the correct PR is subsequently created,
+re-run **only Registry sync PR** (and the dependent smoke job as needed), never
+the publisher. If the PR is closed/merged or the immutable branch changed,
+stop for inspection rather than replacing it or treating it as success.
+The [Published Release Native Smoke](#native-platform-evidence) workflow can
+collect published-byte evidence separately without retrying publication.
 
 The registry-sync PR remains open until its normal review requirements and real
 CI checks pass. The release workflow does not synthesize successful checks or
-merge this PR itself. If enterprise policy prevents the workflow token from
-creating the PR, a maintainer must open it from the pushed `release/vX.Y.Z` branch
-so the pull-request workflows run. When the workflow token creates or updates
+merge this PR itself. Include matching README/site registry-version guidance
+and documentation assertions in the post-publication sync plan: update these
+only after publication verification, not by labeling candidate content as
+published. If more source changes are necessary, complete the immutable-head
+handoff first, then use a reviewed follow-up or a normally merged update with
+fresh current-head checks; never force-push the admitted head.
+When the workflow token creates
 the PR successfully, the resulting CI runs require approval: a maintainer with
 write access must select **Approve workflows to run** in the PR's merge box.
 Approving workflow execution does not replace the required code review or
 passing checks.
+
+For historical releases before this handoff, Pages normally requires a
+successful Release run for the checked-out version's
+tag. Its fallback requires a completed tag-push Release run for the exact tag
+SHA and name. In the latest attempt, all jobs must be successful or skipped
+except `Release Extension`, whose only failed step must be `Create Release PR`;
+both `Publish Extension` and `Publish Extension Provenance` must have succeeded.
+The matching GitHub Release must also be non-draft and include `checksums.txt`.
+The fallback is recorded in the Pages job summary; it does not synchronize the
+registry. The Release workflow's downstream `Native package smoke` job is
+skipped in this case, so record native smoke evidence separately and distinguish
+a same-source rebuild from tests of the published bytes.
+New releases retain success-only native-smoke dependencies on both publishers
+and **Registry sync PR**; missing handoff verification is not made green by the
+historical Pages exception.
 
 ## Release Media (Every Release)
 
@@ -541,9 +636,9 @@ go run ./cmd/waza runner assurance build --format markdown
 
 The package records contract evidence and unsupported/unavailable states; it is
 not a blanket deployment approval. Release and migration notes must retain the
-documented gaps for keyless/KMS signing, manually triggered inventory
-publication and previously published images, post-run telemetry, OS resource
-accounting, host-enforced isolation, and external scheduler/provenance-hook
+documented gaps for keyless/KMS signing, inventory publication restricted to the
+qualified tag-release path and unqualified previously published images, post-run
+telemetry, OS resource accounting, host-enforced isolation, and external scheduler/provenance-hook
 responsibilities. Operators reassess against the exact released Waza version
 and image digest after upgrades. See
 [`docs/PRODUCTION_INTEGRATION_ASSURANCE.md`](PRODUCTION_INTEGRATION_ASSURANCE.md).

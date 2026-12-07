@@ -9,7 +9,7 @@ then the [offline Quick Start](../site/src/content/docs/quick-start.mdx).
 Mock trials prove harness wiring, not agent quality. Read the
 [authentication and usage prerequisites](../site/src/content/docs/getting-started.mdx#authenticate-before-real-execution)
 before model-backed runs. Scenario/preflight/evidence features were introduced in
-`v0.39.0` and remain in published `v0.41.0` (November 13, 2026); install the
+`v0.39.0` and remain in published `v0.42.2` (December 2, 2026); install the
 current release or run `waza update`.
 Explicit opt-in and platform limits still apply; see
 [availability](../site/src/content/docs/reference/releases.mdx).
@@ -123,14 +123,14 @@ Requires **Go 1.26+, Git LFS, Make, Node.js 22.23.4+ (22.x) or 24+ (recommended)
 locked dashboard dependencies and generates embedded assets before Go compilation:
 
 ```bash
-git clone --branch v0.41.0 https://github.com/microsoft/waza.git
+git clone --branch v0.42.2 https://github.com/microsoft/waza.git
 cd waza
 git lfs install
 git lfs pull
-make build VERSION=0.41.0
+make build VERSION=0.42.2
 ```
 
-In the pinned v0.41.0 checkout above, later builds reuse locked dependencies while
+In the pinned v0.42.2 checkout above, later builds reuse locked dependencies while
 `web/package.json` and `web/package-lock.json` are unchanged. If
 `web/node_modules` becomes stale or corrupt, restore it with:
 
@@ -273,6 +273,7 @@ my-eval-suite/
 │           └── sample.py
 ├── .github/workflows/
 │   └── eval.yml                # CI/CD pipeline
+├── .waza.yaml                  # Project paths and defaults
 ├── .gitignore
 └── README.md
 ```
@@ -374,10 +375,45 @@ service first:
 ```bash
 waza preflight evals/code-explainer/eval.yaml --context-dir evals/code-explainer/fixtures
 waza preflight evals/code-explainer/eval.yaml --format json > preflight.json
+waza preflight --workspace
+waza preflight --workspace --skills-dir skills --evals-dir evals --eval-file eval.yaml
 ```
 
 Preflight verifies only local schemas/configuration, task discovery/IDs, paths,
 locked cached graders, mock matching, references, and static capability support.
+Workspace mode uses the configured skill/evaluation paths and the same native
+evaluation discovery and filename precedence as other workspace commands, and
+also inspects target-free evaluations, such as scenarios, stored directly in the
+evaluations directory or one of its immediate subdirectories.
+Relative configured paths resolve from the project configuration directory;
+workspace-mode path and filename flags override those settings. `--skills-dir`
+also selects the root used to inspect required skills; it does not change the
+configuration used by a later `waza run`. Explicit eval-level directories and
+disabled skill discovery retain precedence.
+If neither skills nor evals are discovered, workspace mode exits 2 with a
+`workspace.empty` diagnostic naming the discovery root. In JSON mode, stdout
+remains an empty report array and the structured diagnostic goes to stderr.
+An admitted skill without an eval retains the empty-report success behavior.
+Implicit `.github/skills` discovery starts at the invocation directory, not the
+configuration root. If a nested invocation would miss a skill candidate in the
+configuration root's `.github/skills`, preflight exits 2 and names that root.
+Run from the project root or preflight an explicit eval. Empty directories and
+unrelated resources do not trigger this error.
+Workspace preflight exits 2 for unavailable symlinks encountered during
+discovery. Configured eval filenames take precedence over `eval.yaml`; an
+unselected dangling fallback is ignored, including in child suites.
+Native workspace detection does not follow symlinked skill-scan
+roots or skill directories; preflight reports those unsupported paths instead
+of reporting an empty inventory. Resolvable resource links without discoverable
+skills and resolvable eval symlinks remain supported. Discovery errors go to
+stderr; reports for independently discovered evaluations remain on stdout in
+the selected format.
+During workspace discovery, linked-directory probes inspect definition
+metadata without reading it. On supported Unix hosts, Waza requests a
+nonblocking open and checks the opened definition is regular. Windows and
+other hosts cannot guarantee a nonblocking open if a path is replaced
+concurrently. These checks do not authenticate paths, guarantee stable
+content, or protect later skill loads.
 Valid unmatched task globs are optional when other patterns discover tasks.
 CSV paths must be lexically within the eval directory and remain within it
 after resolving symlinks;
@@ -531,13 +567,77 @@ Initialize a waza project with directory structure.
 
 **Flags:**
 - `--no-skill` — Skip the first-skill creation prompt
+- `--skills-dir` — Override detection/defaults with a project-relative skills path
+- `--evals-dir` — Override detection/defaults with a project-relative evals path
+- With an existing `.waza.yaml`, generating `.github/workflows/eval.yml` rejects `--skills-dir` or `--evals-dir` values that differ from its `paths`, so CI validates the same roots that runs use
+- `--results-dir` — Set the results path recorded in newly created configuration
+
+When generating a workflow, configured skill and eval paths take precedence over
+auto-detected paths; symlinks in those paths must be relative and stay inside
+the project so they can work in a relocated checkout. A symlinked skills root,
+even a relative link within the project, makes the generated offline preflight
+exit 2; use a regular directory. Existing workflows are preserved. On Windows, macOS, and Linux,
+project and missing-eval scaffold writes use a rooted handle to reject symlink
+escapes. Filesystem mounts and the separate `new skill` flow are not constrained
+by this. Existing files are preserved, but a failed scaffold can leave partial
+output. In-project eval roots get a `.gitkeep` even when populated; commit it
+(unignore or force-add it if necessary) unless another tracked file preserves
+the directory.
 
 **What it creates:**
 - `skills/` — Skill definitions directory
 - `evals/` — Evaluation suites directory
+- `.waza.yaml` — Project paths and engine/model defaults
 - `.github/workflows/eval.yml` — CI/CD pipeline
 - `.gitignore` — With waza-specific entries
 - `README.md` — Getting started guide
+
+Existing project files, including `.waza.yaml` and the workflow, are not
+overwritten. The results path is configured but its directory is not created
+by the scaffold.
+
+**Review the generated CI workflow before enabling it.** Its PR path runs
+offline preflight using a pinned standalone Waza release, action commit SHAs
+and Ubuntu 24.04. It runs from the project root and fails if no skills or evals
+are discovered. Custom path flags do not update its path filters.
+
+Live evaluations require a manual default-branch dispatch with `run-agent=true`.
+Configure the `waza-agent` environment and its `WAZA_COPILOT_TOKEN` secret,
+passed to the runtime as `COPILOT_GITHUB_TOKEN`.
+
+**Credential and artifact warning:** Program graders and other eval code
+inherit COPILOT_GITHUB_TOKEN. Their output can appear in results.json and
+uploaded artifacts retained for 30 days. Waza does not redact secrets from these
+outputs or artifacts. GitHub log masking does not protect artifacts.
+
+Free-form tool arguments, such as an `apply_patch` patch string, are retained
+in canonical tool events and transcripts, without fabricating a structured
+argument map in the legacy session digest. They do not generate a format
+warning containing the patch. Other argument-projection failures log tool
+identity without payloads or decoder error text. This does not redact the
+saved evidence; review results, transcripts and session logs before sharing.
+
+Store WAZA_COPILOT_TOKEN only in a protected waza-agent environment. In the
+destination repository, create this environment and select only the default
+branch for deployment, require reviewers, then verify those settings before
+adding WAZA_COPILOT_TOKEN. Where independent approval is required, prevent
+self-review and disable admin bypass where available. GitHub auto-creates an
+unknown referenced environment with no protection rules or secrets. The workflow's
+if/ref condition is not the protection boundary: a modified branch workflow
+can remove it.
+
+Protection availability depends on the repository's visibility and GitHub plan.
+Required reviewers are unavailable for private repositories on GitHub Free,
+Pro, or Team. Do not enable the credentialed job if the recommended branch
+restrictions or required reviewers cannot be configured.
+
+Do not define a same-named repository or organization secret. If the environment
+secret is missing, GitHub can silently use that broader-scoped secret.
+
+Model calls can incur charges. `init` does not configure credentials or grant
+PRs access to secrets, and it preserves existing workflow files. Keep the
+fork-PR and untrusted-input safeguards described in the
+[CI/CD guide](../site/src/content/docs/guides/ci-cd.mdx).
 
 **Example:**
 ```bash
@@ -552,6 +652,14 @@ Create a new skill with its evaluation suite. In interactive mode, the wizard co
 
 **Flags:**
 - `--template, -t` — Template pack (coming soon)
+- `--output-dir` — Explicit scaffold destination; do not redirect output to an ancestor workspace
+
+An explicit output directory bounds workspace discovery for the scaffold.
+Without `--output-dir`, existing ancestor workspace discovery is unchanged.
+Standalone scaffolds share `init`'s pinned, offline-default CI policy. The
+manual agent gate rejects mock results and missing or unknown executor identity.
+Standalone repair validates generated CI paths before replacing a malformed
+`SKILL.md`, preserving its original contents when that configuration is rejected.
 
 **Modes:**
 
@@ -588,6 +696,10 @@ EOF
 
 Record a prompt execution and generate a reusable task YAML from the observed run.
 
+The completed execution's returned events supply the recording; a separate
+home-directory session `events.jsonl` is not required. Recording needs Copilot
+authentication and can incur model charges.
+
 The generated task includes inferred validators based on:
 - Assistant response content
 - Tool usage sequence
@@ -600,6 +712,15 @@ The generated task includes inferred validators based on:
 - `--timeout` — Prompt execution timeout (default: `5m`)
 - `--overwrite` — Replace output file if it already exists
 - `--root` — Root directory used for skill discovery
+
+Without `.waza.yaml`, default skill paths resolve from `--root`, not the caller's
+working directory. `.waza.yaml` is located from the current working directory
+(walking up its parents), not from `--root`; a configuration file under `--root`
+is consulted only when it is also found from the working directory. When
+configuration is found, its configured or default skill paths remain relative to
+that configuration file's directory and may therefore be outside `--root`.
+`--root` selects discovery inputs and the SDK source directory; it is not an
+isolation boundary for skills the SDK can load.
 
 **Examples:**
 ```bash
@@ -633,6 +754,20 @@ results.
 ---
 
 ### `waza run [eval.yaml | skill-name]`
+
+The optional Harbor batch engine runs exported tasks in Docker or another
+Harbor sandbox, then imports standard waza results:
+
+```bash
+waza run eval.yaml --engine harbor --agent copilot-cli --model gpt-5.3-codex --sandbox docker --n-concurrent 2 -o results.json
+```
+
+Install `harbor` with `uv tool install harbor` and put it on `PATH`.
+Windows/macOS require `--verifier-binary` pointing to a static Linux waza from
+the same revision. Set credentials in the environment, never command arguments.
+See the [Harbor run reference](../site/src/content/docs/reference/cli.mdx#harbor-engine)
+for the oracle sample, environment-variable forwarding, timeouts, cleanup and
+native-only options that are rejected.
 
 Run an evaluation benchmark.
 
@@ -737,6 +872,8 @@ Files other than `SKILL.md` are rejected.
 
 These target forms also work with `--copilot` for a non-mutating recommendations
 report and `--scaffold-triggers` to generate `tests/trigger_tests.yaml`.
+The recommendations report reads those scaffolded trigger examples alongside
+existing eval cases; scaffolding alone does not execute them.
 Multiple positional arguments remain workspace skill names; use `--all` to
 process every skill in the workspace.
 
@@ -902,6 +1039,18 @@ models. A responder's `stopped` outcome does not imply the graders passed;
 If responder execution fails without a decision, the run's error and responder
 reason retain the available execution error. See the example's error guidance
 to distinguish execution failures from successful output without a decision.
+
+The responder session can use only its three decision tools. A malformed
+decision call, such as an empty `responder_reply` answer, fails the run even
+if the model later stops or replies validly; conflicting decisions also fail.
+A denied tool attempt fails the run even when a decision is recorded; any
+reported execution or cleanup failure remains in the saved responder reason.
+`responder_stop` requires an explicit empty object (`{}`); missing, null,
+non-object and nonempty arguments are rejected.
+See the
+[responder guide](../site/src/content/docs/guides/eval-yaml.mdx#responder-interactive-skills)
+for the `waza.responder.decision_calls` telemetry, which records only
+categorical metadata, never answer text.
 
 ### Controlled Dependency Failures
 
@@ -1238,6 +1387,11 @@ Capture detailed session logs for debugging:
 ```bash
 waza run evals/code-explainer/eval.yaml --session-log --session-dir ./logs
 ```
+
+If the session log cannot be written or closed completely, waza prints a
+stderr warning for each affected session log (one per model in multi-model
+runs), naming the log path and error. The benchmark exit status and
+result JSON are unchanged.
 
 For custom agents evaluated with `copilot-sdk`, each `run_complete` log event includes the session digest's effective `tool_policy_mode` and any `tool_policy_denials`. The same fields are saved in results schema 1.3 and displayed in the dashboard trajectory view. Policies follow the selected agent and task-level skill paths, including resumed turns; omitted `tools:` is unrestricted, `tools: []` denies all tools, and populated lists allow only declared names and documented aliases. See the [custom agents guide](../site/src/content/docs/guides/custom-agents.mdx) for details and sandbox limitations.
 

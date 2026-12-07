@@ -26,12 +26,47 @@ pending push runs. Release publication is not cancelled by that PR policy.
 An `edited` event that changes the base (`github.event.changes.base`) is a full
 validation run in the PR group, so retargeting a PR reruns the gate and cancels
 the superseded run. A body- or title-only edit uses its own run-ID group and
-cannot cancel validation. Every validation job is skipped on that run, and the
-required jobs (`Lint`, `ubuntu-latest`, `windows-latest`) are renamed
-`PR metadata (<check> not selected)`. The skipped run therefore never publishes
-a context with a required name, so the results from the last push stand.
+cannot cancel validation. Validation jobs are skipped on that run. GitHub records
+the three original required validation jobs under their unevaluated conditional
+name expressions, not the `PR metadata (<check> not selected)` strings declared
+inside those expressions. These skipped entries are distinct from the required
+contexts emitted by the separate carry-forward jobs below.
 
-This is an ordinary `pull_request` workflow with `contents: read`, not
+Branch rules evaluate required checks from the newest run of the workflow on
+the PR head, so a skipped metadata run alone would hide the last push's results
+and block merge. Each metadata-only run therefore re-reports the required
+checks (`Lint`, `ubuntu-latest`, `windows-latest`, and
+`completeness / PR completeness`) through
+`.github/scripts/pr-metadata-carry-forward.cjs`:
+
+- `PR metadata awaits validation` selects the most recently started validation
+  run (or rerun attempt) of the same head SHA, ordered by `run_started_at`
+  rather than run number, and waits until it finishes, up to 100 minutes.
+  If eligible validation runs tie at the newest start time, selection fails
+  closed because second-resolution timestamps cannot order their attempts.
+  Metadata-only runs are excluded before checking for that ambiguity.
+- It downloads that run's newest unexpired source-bound completeness plan
+  (`pr-completeness-plan-<run>-<attempt>`), resolved from the run's actual
+  artifacts rather than job attempts: a partial rerun relabels retained jobs
+  with the new attempt but keeps the original plan. A plan attempt above the
+  run's latest attempt, a duplicate, or an expired newest plan fails. It attests that the plan names this
+  repository, workflow, PR number, head SHA, base ref, and base SHA, and that the
+  PR still has that head and base. A different PR that shares the head, or a
+  base that advanced after validation, fails attestation.
+- One `metadata-carry-forward` job per required check takes that check's name
+  and mirrors that job's conclusion from the attested run only. A base retarget
+  is a newer validation run, so later edits mirror the retargeted result.
+- Failed, cancelled, skipped, missing, unattested, or unfinished validation
+  fails the carried check. So does a head push, a base ref or base SHA change,
+  or a closed PR. The script never reports success without a successful
+  validation job of the same name in the attested run.
+
+Each carried job writes a step-summary table and a notice or error annotation
+naming the check, outcome, reason, and source run and job URLs. Use them to
+trace a carried result to the validation that produced it.
+
+This is an ordinary `pull_request` workflow with `contents: read` (the carry-forward
+jobs add only `actions: read` and `pull-requests: read`), not
 `pull_request_target` or release/dispatch workflows. The existing `Lint`,
 `ubuntu-latest`, and `windows-latest` jobs, five native Linux shards, exhaustive
 test-selection/coverage verification, and pinned lint-schema checks remain
@@ -50,13 +85,72 @@ actual workflow sources. Shard and lint failure-handling checks use
 `bash .github/scripts/go_remaining_shard_test.sh`, and
 `bash .github/scripts/lint_test.sh`.
 
+### Full-tree lint and shrinking complexity debt
+
+`bash .github/scripts/lint.sh` validates the checksum-pinned v2.10.1 schema,
+checks the complexity ratchet, and runs every enabled linter without revision
+filters or diagnostic caps on the Linux/amd64 and Windows/amd64 build targets.
+This is cross-target analysis, not native runtime testing. Set `RUNNER_TEMP` to
+an existing scratch directory before invoking it locally. Other linter findings
+are never admitted by the complexity baseline.
+
+Before measurement or lint execution, configuration admission requires the
+exact approved enabled-linter and formatter sets, linter settings, test scope,
+and uncapped reporting settings. Ordering within these sets is immaterial.
+Missing, extra, or duplicate members, exclusions, alternate defaults/disable
+fields, unknown fields, YAML aliases/merges, and multiple documents fail closed.
+Changing `.golangci.yml` therefore also requires reviewing its independent
+coverage contract in `internal/lintbaseline/config.go`; schema validity alone
+does not prove full-tree coverage.
+
+The native package receipt reader preserves GitHub's canonical `cancelled`
+conclusion; its one literal-scoped spelling exception does not admit other
+spellings or statuses. Native smoke tooling propagates resource-close,
+workspace-cleanup and reporting failures, and publishes a success receipt only
+after reporting and workspace cleanup succeed.
+`make lint` invokes this same entrypoint. A direct `golangci-lint run` emits
+the raw backlog and is not a substitute for exact baseline admission.
+
+The baseline at `.github/complexity-baseline.json` uses the exact
+`github.com/fzipp/gocyclo` v0.6.0 algorithm embedded in golangci-lint v2.10.1.
+The existing `min-complexity: 15` setting reports **strictly greater than 15**,
+not 15 itself. Identities are repository-relative file plus the upstream
+receiver/function name, never line numbers. Generic receiver type arguments
+are normalized by upstream; ambiguous identities fail rather than merging.
+The root-module source union explicitly combines `./...` with
+`./.github/scripts/...`, including workflow/release tests and the complexity
+command that Go's ordinary wildcard omits. Tests are included and each distinct
+admitted file is measured once. Both measurement and lint share this inventory;
+nested modules, vendored packages, and installed `node_modules` dependencies
+are excluded. Infrastructure controls also retain their separate execution gates.
+
+To shrink debt, refactor the existing function, then run
+`go run ./.github/scripts/complexity snapshot` and replace the baseline with
+that output. Review the baseline diff: still-high improvements must reduce
+their recorded complexity; removed or at-most-15 functions must lose their
+entry. New over-threshold functions, increases, duplicate/malformed entries,
+and stale values fail `go test ./internal/lintbaseline` and the lint entrypoint.
+The snapshot command only prints measurements; it does not authorize growth.
+
+The separate Git base guard rejects baseline additions or increases even if
+source and snapshot change together. Local checks use `origin/main`;
+`WAZA_COMPLEXITY_BASE` can specify the actual selected base commit for a stack.
+CI passes the authoritative PR base SHA, push-before SHA, freshly fetched main
+for dispatch, or exact release source SHA, and retains the necessary history. Missing/unresolved base
+evidence fails. The initial reviewed bootstrap is allowed only against
+`ed7f940dd7364e7c4193a2745dac0eac1c5903a7`; a later deletion cannot reactivate it.
+Run `go run ./.github/scripts/complexity check` to exercise both the current-tree
+ratchet and this base guard. Release checks compare the already-landed source
+baseline to itself; PR, push, and dispatch admission enforce shrink-only changes.
+
 The five native Linux shards use deterministic longest-first duration balancing.
 `.github/scripts/go_test_shard_durations.tsv` records observed top-level
 race/atomic durations and their source runs. Record run, attempt, and checkout
 SHA for every sample; document any aggregation and apply it consistently rather
 than cherry-picking runs. When independent cases are promoted from a parent,
 use each case's disjoint child PASS span, never both parent and child durations.
-The current table records one PR run for the bundled CLI 1.0.112 payload; its
+The table records one historical PR run for the bundled CLI 1.0.112 payload
+(Copilot SDK v1); it has not been re-measured for any later bundled runtime. Its
 header identifies the shard that reached its deadline and the single projected
 cost, which should be replaced by successful main-push samples.
 Timing history affects placement only: discovery still determines the complete
@@ -67,7 +161,7 @@ deadline, atomic coverage, full discovery inventory, and selected test names;
 the aggregate gate verifies identical inventories and exactly-once selection.
 Planner estimates and replayed assignments are diagnostics only; acceptance
 depends on measured workflow runs.
-The bundled CLI 1.0.112 payload raised the native total to about 6,400
+Historically, the bundled CLI 1.0.112 payload raised the native total to about 6,400
 seconds; four shards then averaged about 1,600 seconds against the
 1,800-second deadline, so a runner only 13% slower timed out. Five shards keep
 the planned maximum near 1,300 seconds without raising the deadline or
@@ -128,10 +222,22 @@ exactly-once assignments, and valid coverage across all four selected
 receipts. The merged coverage artifact is replaceable on retry so rerunning
 its producer does not fail on an existing artifact name.
 
-PR completeness receipts are also retained per workflow attempt, and admission
-downloads receipts from all attempts of the same run. For each unit, the
-newest receipt is authoritative; a failed newer receipt cannot fall back to an
+PR completeness receipts are also retained per workflow attempt. Before download,
+admission paginates the same-run REST artifact inventory and selects the unique
+newest attempt at or before the current attempt for each unit. Only selected
+artifact IDs are downloaded, each into its own named directory; superseded blobs
+are never fetched. Partial reruns retain older receipts for units not rerun.
+Selected IDs, names and attempts are logged. Admission and its caller grant only
+`actions: read` for artifact access, alongside their existing read scopes.
+Malformed, cross-run, future-attempt, duplicate-newest and missing required
+artifacts fail selection. For each unit, the newest receipt is authoritative;
+a failed download or invalid newer receipt cannot fall back to an
 older passing one.
+Applicable Go receipt capture failures also fail the producer job. Admission
+rejects that failed dependency even if a valid older receipt for the same
+tested source remains available. Older same-source receipts remain valid for
+untouched units in a partial rerun; admission does not require every receipt
+to come from the current attempt.
 
 For issue #825, acceptance remains three distinct successful main-push runs
 after merge, each with native shard max/min `<= 1.25` and total Go CI
@@ -251,7 +357,11 @@ On `pull_request` events `go-ci.yml` runs `pr-scope` (the plan workflow), then:
   producer fails the check.
 
 `TestGoCompletenessReceiptWiring` rejects removed step ids, unguarded or
-non-`always()` receipts, dropped dependencies and unwired callers.
+non-`always()` receipts, failure-masking capture steps, dropped dependencies
+and unwired callers. Production-caller controls execute all six Go capture
+blocks (including both build platforms), inject a capture error and verify
+admission rejects the failed producer despite an older valid same-run receipt.
+Successful capture and untouched-unit partial reruns remain passing controls.
 
 The dashboard, site/examples, assurance, tools and runtime workflows no longer
 have standalone `pull_request` triggers. Pull requests reach them only through
@@ -263,13 +373,12 @@ caller. Its path-filtered `push` trigger on `main` is unchanged.
 
 Receipt capture stays fail-closed. If GitHub builds the merge commit after
 `main` advanced, the payload `base.sha` is stale and source binding rejects it
-("Merge parents do not match event base and head"). Each `Capture PR
-completeness receipt` step is `continue-on-error: true`, so that race does not
-fail `Lint`, `ubuntu-latest`, `windows-latest` or a native shard. The upload
-step only runs on `steps.receipt.outcome == 'success'`, so admission still fails
-`PR completeness` on the missing receipt and the PR must be updated. Test
-failures inside the job still fail it; `TestGoCompletenessReceiptWiring` rejects
-removing `continue-on-error` from a receipt.
+("Merge parents do not match event base and head"). An applicable `Capture PR
+completeness receipt` failure fails its producer job and therefore `PR
+completeness`, including when the same tested SHA has an older receipt. Update
+the PR head to refresh stale event-base evidence; do not mask capture errors.
+The upload step still runs only on `steps.receipt.outcome == 'success'` and
+rejects missing files. Test failures inside the job continue to fail it.
 
 The proposed ordinary-PR entrypoint is the existing Go workflow, with local
 reusable calls to the existing auxiliary validators. This avoids cross-run
@@ -343,13 +452,16 @@ runner's implicit PowerShell as Bash. The intentionally Linux-only inventory
 step is not shell-validated as Windows execution, and unrelated optional steps
 do not acquire a new shell restriction.
 
-The existing required Windows job also selects the two hidden shell-control
-families explicitly, since ordinary `go test ./...` omits `.github/scripts`.
-The Windows-only step runs `TestCompletenessGoLintShellExecution` and
-`TestOrdinaryShellOverridesAndDisabledPaths` uncached and verbose with a
+The existing required Windows job also selects the hidden shell-control and
+PowerShell build families explicitly, since ordinary `go test ./...` omits
+`.github/scripts`. The Windows-only step runs
+`TestCompletenessGoLintShellExecution`,
+`TestOrdinaryShellOverridesAndDisabledPaths`, and
+`TestPowerShellBuildNativeFree` (the native-free `build.ps1` regression, which
+skips on other hosts) uncached and verbose with a
 five-minute Go deadline, after Node and the rejecting runtime are ready.
 Its Bash pipeline propagates command failures, normalizes only terminal CRLF,
-and requires both named top-level RUN/PASS records with no skipped controls.
+and requires all three named top-level RUN/PASS records with no skipped controls.
 The subsequent runtime-marker check covers this step too. The Linux job skips
 this Windows-only step while its existing GoLint package selection remains
 unchanged. Static selection regressions are not native Windows execution:

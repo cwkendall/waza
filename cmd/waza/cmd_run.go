@@ -20,13 +20,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 
-	copilot "github.com/github/copilot-sdk/go"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
 	"github.com/microsoft/waza/internal/cache"
 	"github.com/microsoft/waza/internal/config"
 	"github.com/microsoft/waza/internal/discovery"
@@ -115,6 +116,9 @@ var (
 	newBenchmarkRunner = func(cfg *config.EvalConfig, engine execution.AgentEngine, opts ...orchestration.RunnerOption) benchmarkRunner {
 		return orchestration.NewEvalRunner(cfg, engine, opts...)
 	}
+	newSessionLogger = func(path string) (session.Logger, error) {
+		return session.NewJSONLogger(path)
+	}
 	shutdownSharedClientForRun     = execution.ShutdownSharedClient
 	runSharedClientShutdownTimeout = 30 * time.Second
 
@@ -132,6 +136,42 @@ var (
 type benchmarkRunner interface {
 	OnProgress(orchestration.ProgressListener)
 	RunBenchmark(context.Context) (*models.EvaluationOutcome, error)
+}
+
+type sessionLogFailures struct {
+	mu       sync.Mutex
+	logError error
+	closeErr error
+}
+
+func (f *sessionLogFailures) recordLogError(err error) {
+	if err == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.logError == nil {
+		f.logError = err
+	}
+}
+
+func (f *sessionLogFailures) recordCloseError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closeErr = err
+}
+
+func (f *sessionLogFailures) summary() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	failures := make([]string, 0, 2)
+	if f.logError != nil {
+		failures = append(failures, fmt.Sprintf("write: %v", f.logError))
+	}
+	if f.closeErr != nil {
+		failures = append(failures, fmt.Sprintf("close: %v", f.closeErr))
+	}
+	return strings.Join(failures, "; ")
 }
 
 // modelResult pairs a model identifier with its evaluation outcome.
@@ -169,6 +209,7 @@ config.executor: mock checks only the harness, not agent quality.`,
 	}
 
 	cmd.Flags().StringVar(&contextDir, "context-dir", "", "Context directory for fixtures (default: ./fixtures relative to spec)")
+	addHarborRunFlags(cmd)
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Output JSON file for results")
 	cmd.Flags().StringVar(&outputDir, "output-dir", "", "Directory for structured output; each run creates a UTC-timestamped subdirectory. Mutually exclusive with --output.")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Verbose output with detailed progress")
@@ -344,7 +385,7 @@ func runCommandE(cmd *cobra.Command, args []string) (retErr error) {
 
 	// Apply config defaults for output-dir when not explicitly set
 	if outputDir == "" && !cmd.Flags().Changed("output-dir") && outputPath == "" {
-		wd, _ := os.Getwd() //nolint:errcheck
+		wd, _ := os.Getwd()
 		if cfg, err := projectconfig.Load(wd); err == nil && cfg != nil && cfg.Paths.Results != projectconfig.DefaultResultsDir {
 			resultsPath := cfg.Paths.Results
 			cleaned := filepath.Clean(resultsPath)
@@ -541,7 +582,7 @@ func resolveSpecPaths(args []string) ([]skillSpecPath, error) {
 		arg := args[0]
 		// If it looks like a path, use directly
 		if workspace.LooksLikePath(arg) {
-			return []skillSpecPath{{evalSpecPath: arg}}, nil
+			return []skillSpecPath{standaloneSkillSpecPath(arg)}, nil
 		}
 		// Treat as skill name
 		wsCtx, err := resolveWorkspace(args)
@@ -586,6 +627,35 @@ func resolveSpecPaths(args []string) ([]skillSpecPath, error) {
 	}
 
 	return paths, nil
+}
+
+// standaloneSkillSpecPath loads the owning skill for an explicit eval inside a
+// single-skill workspace, which has no configured skills folder to discover it.
+func standaloneSkillSpecPath(evalPath string) skillSpecPath {
+	wsCtx, err := resolveWorkspace(nil)
+	if err != nil {
+		return skillSpecPath{evalSpecPath: evalPath}
+	}
+	return standaloneSkillSpecPathInWorkspace(evalPath, wsCtx)
+}
+
+func standaloneSkillSpecPathInWorkspace(evalPath string, wsCtx *workspace.WorkspaceContext) skillSpecPath {
+	sp := skillSpecPath{evalSpecPath: evalPath}
+	if wsCtx == nil || wsCtx.Type != workspace.ContextSingleSkill || len(wsCtx.Skills) != 1 {
+		return sp
+	}
+
+	absEval, err := filepath.Abs(evalPath)
+	if err != nil {
+		return sp
+	}
+	skill := wsCtx.Skills[0]
+	rel, err := filepath.Rel(skill.Dir, absEval)
+	if err != nil || !filepath.IsLocal(rel) {
+		return sp
+	}
+	sp.skillDir = skill.Dir
+	return sp
 }
 
 func printSkillRunSummary(results []skillRunResult) {
@@ -649,6 +719,21 @@ func runCommandForSpec(cmd *cobra.Command, sp skillSpecPath, defaultSkills []str
 	}
 	if err := checkSpecIsolation(spec); err != nil {
 		return nil, err
+	}
+	if cmd != nil {
+		engine, err := cmd.Flags().GetString("engine")
+		if err != nil {
+			return nil, err
+		}
+		if engine != "" {
+			spec.Config.EngineType = engine
+			if err := spec.Validate(); err != nil {
+				return nil, fmt.Errorf("invalid configuration for --engine %s: %w", engine, err)
+			}
+		}
+		if err := validateHarborRunFlags(cmd, spec.Config.EngineType); err != nil {
+			return nil, err
+		}
 	}
 	resolver, err := registry.NewResolver()
 	if err != nil {
@@ -836,6 +921,9 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 		// ie, the user hasn't configured skill paths explicitly
 		spec.Config.SkillPaths = append(spec.Config.SkillPaths, defaultSkills...)
 	}
+	if spec.Config.EngineType == "harbor" {
+		return runHarborModel(cmd, spec, specPath)
+	}
 
 	// Create config with both directories
 	cfg := config.NewEvalConfig(spec,
@@ -989,20 +1077,31 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 
 	// Setup session logger if enabled
 	var sessLogger session.Logger = session.NopLogger{}
+	var logFailures sessionLogFailures
 	if sessionLog {
 		logDir := sessionDir
 		if logDir == "" {
 			logDir = "."
 		}
 		logPath := session.DefaultLogPath(logDir)
-		jl, err := session.NewJSONLogger(logPath)
+		jl, err := newSessionLogger(logPath)
 		if err != nil {
 			return nil, fmt.Errorf("creating session logger: %w", err)
 		}
-		defer jl.Close() //nolint:errcheck
+		var stderr io.Writer = os.Stderr
+		if cmd != nil {
+			stderr = cmd.ErrOrStderr()
+		}
+		// Session logging is a diagnostic sidecar, so failures warn without changing the benchmark result or exit status.
+		defer func() {
+			logFailures.recordCloseError(jl.Close())
+			if summary := logFailures.summary(); summary != "" {
+				_, _ = fmt.Fprintf(stderr, "Warning: session log %s is incomplete: %s\n", logPath, summary)
+			}
+		}()
 		sessLogger = jl
 		if verbose {
-			fmt.Printf("Session log: %s\n", jl.Path())
+			fmt.Printf("Session log: %s\n", logPath)
 		}
 	}
 
@@ -1023,22 +1122,22 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 				"session_digest": event.Details["session_digest"],
 			})
 		case orchestration.EventTestComplete:
-			score, _ := event.Details["score"].(float64)          //nolint:errcheck
-			durationMs, _ := event.Details["duration_ms"].(int64) //nolint:errcheck
+			score, _ := event.Details["score"].(float64)
+			durationMs, _ := event.Details["duration_ms"].(int64)
 			ev = session.NewEvent(session.EventTaskComplete,
 				session.TaskCompleteData(event.TestName, string(event.Status), score, durationMs))
 		case orchestration.EventGraderResult:
-			grader, _ := event.Details["grader"].(string)          //nolint:errcheck
-			graderType, _ := event.Details["grader_type"].(string) //nolint:errcheck
-			passed, _ := event.Details["passed"].(bool)            //nolint:errcheck
-			score, _ := event.Details["score"].(float64)           //nolint:errcheck
-			feedback, _ := event.Details["feedback"].(string)      //nolint:errcheck
+			grader, _ := event.Details["grader"].(string)
+			graderType, _ := event.Details["grader_type"].(string)
+			passed, _ := event.Details["passed"].(bool)
+			score, _ := event.Details["score"].(float64)
+			feedback, _ := event.Details["feedback"].(string)
 			ev = session.NewEvent(session.EventGraderResult,
 				session.GraderResultData(grader, graderType, passed, score, feedback))
 		default:
 			return
 		}
-		sessLogger.Log(ev) //nolint:errcheck
+		logFailures.recordLogError(sessLogger.Log(ev))
 	})
 
 	// Add progress listener
@@ -1121,7 +1220,7 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 		d := outcome.Digest
 		ev := session.NewEvent(session.EventSessionEnd,
 			session.SessionCompleteData(d.TotalTests, d.Succeeded, d.Failed, d.Errors, d.DurationMs))
-		sessLogger.Log(ev) //nolint:errcheck
+		logFailures.recordLogError(sessLogger.Log(ev))
 	}
 
 	var triggerResults []models.TriggerResult
@@ -1181,7 +1280,7 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 	if suggestFlag {
 		report, err := generateEvalAnalysis(ctx, engine, spec, specPath, outcome, triggerResults)
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "error generating suggestions: %v\n", err) //nolint:errcheck
+			fmt.Fprintf(cmd.ErrOrStderr(), "error generating suggestions: %v\n", err) //nolint:errcheck // best-effort warning on stderr; a failed write is not actionable
 		} else if report != "" {
 			if outcome.Metadata == nil {
 				outcome.Metadata = make(map[string]any)
@@ -1202,6 +1301,10 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 	}
 	execution.UpdateOutcomeUsage(outcome, engine)
 
+	return finishRunOutcome(cmd, spec, outcome)
+}
+
+func finishRunOutcome(cmd *cobra.Command, spec *models.EvalSpec, outcome *models.EvaluationOutcome) (*models.EvaluationOutcome, error) {
 	// Print results based on format
 	switch format {
 	case "github-comment":
