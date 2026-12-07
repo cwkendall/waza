@@ -129,6 +129,8 @@ func TestCaptureWorkspaceFiles_ExcludesMetadataAndDependencies(t *testing.T) {
 		".git/objects/large":           "repository metadata",
 		"node_modules/pkg/index.js":    "dependency",
 		"nested/node_modules/pkg/data": "nested dependency",
+		".venv/lib/pkg.py":             "Python dependency",
+		"nested/.venv/lib/pkg.py":      "nested Python dependency",
 	} {
 		name := filepath.Join(dir, filepath.FromSlash(path))
 		require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o755))
@@ -141,15 +143,20 @@ func TestCaptureWorkspaceFiles_ExcludesMetadataAndDependencies(t *testing.T) {
 }
 
 func TestCaptureWorkspaceFiles_PreservesGraderTargetInsideExcludedDirectory(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "node_modules", "generated", "result.txt")
-	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
-	require.NoError(t, os.WriteFile(target, []byte("graded output"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(target), "dependency.js"), []byte("ignored"), 0o644))
+	for _, dependency := range []string{"node_modules", ".venv"} {
+		t.Run(dependency, func(t *testing.T) {
+			dir := t.TempDir()
+			rel := dependency + "/generated/result.txt"
+			target := filepath.Join(dir, filepath.FromSlash(rel))
+			require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+			require.NoError(t, os.WriteFile(target, []byte("graded output"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(target), "dependency.txt"), []byte("ignored"), 0o644))
 
-	files, err := captureWorkspaceFiles(dir, []string{"node_modules/generated/result.txt"})
-	require.NoError(t, err)
-	require.Equal(t, map[string][]byte{"node_modules/generated/result.txt": []byte("graded output")}, files)
+			files, err := captureWorkspaceFiles(dir, []string{rel})
+			require.NoError(t, err)
+			require.Equal(t, map[string][]byte{rel: []byte("graded output")}, files)
+		})
+	}
 }
 
 func TestCaptureWorkspaceFiles_RejectsIncompleteCapture(t *testing.T) {

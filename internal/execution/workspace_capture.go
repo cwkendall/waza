@@ -246,7 +246,7 @@ func resolveWorkspaceCapturePath(root, requested string) (string, string, error)
 
 func excludedWorkspaceCaptureDir(name string) bool {
 	switch strings.ToLower(name) {
-	case ".git", "node_modules":
+	case ".git", "node_modules", ".venv":
 		return true
 	default:
 		return false
