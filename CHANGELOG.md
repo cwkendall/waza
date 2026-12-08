@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Dashboard run filters.** The Eval Runs and Trends views filter by skill,
+  eval, task, task status, engine, model and date range; KPI cards and CSV
+  export follow the active filters.
+
 ## [0.42.4] - 2026-12-08
 
 **Waza v0.42.4 hotfix.** This entry covers changes merged to `main` since
