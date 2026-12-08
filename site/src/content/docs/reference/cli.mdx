@@ -286,7 +286,7 @@ implementations. See [Dependency Recovery](/waza/guides/dependency-recovery/).
 |------|-------|------|---------|-------------|
 | `--context-dir` | | string | `./fixtures` | Fixtures directory path |
 | `--engine` | | string | eval executor | Override with `copilot-sdk`, `mock`, or `harbor` |
-| `--output` | `-o` | string | | Save results JSON to file |
+| `--output` | `-o` | string | | Save results JSON to file; missing parent directories are created |
 | `--runner-compat` | | bool | false | Added in v0.40.0: route one compatible inline mock/text suite through runner 1.0, retaining local results and exits; unsupported mappings/flags fail. |
 | `--output-dir` | | string | | Directory for structured output; each run creates a UTC-timestamped subdirectory of the specified directory. Mutually exclusive with `--output`. |
 | `--verbose` | `-v` | bool | false | Detailed progress output |
@@ -1621,7 +1621,7 @@ Imports flag their own gaps instead of guessing:
 |------|-------------|
 | `--eval <path>` | Original `eval.yaml` that supplies grader configuration |
 | `--dataset <dir>` | Exported Harbor dataset directory containing `waza-export.json` metadata |
-| `-o, --output <file>` | Write results JSON to this file (default: stdout) |
+| `-o, --output <file>` | Write results JSON to this file (default: stdout); missing parent directories are created |
 | `--skip-unsupported` | Record unsupported graders as skipped instead of failing the run |
 | `--judge-model <model>` | Model for `prompt` graders; enables host-side judging of the imported output |
 | `--programs-dir <dir>` | Run `program` graders on the host, resolving relative commands and file arguments against this directory (default with `--eval`: the eval directory) |
@@ -2048,7 +2048,7 @@ waza grade <eval.yaml>
 | `--workspace` | | string | `.` | Agent workspace directory for file-based graders |
 | `--evidence-snapshot` | | string | | Explicit reviewed snapshot for verified file-only regrading on Linux/macOS; requires `--task` and is incompatible with explicit `--workspace` |
 | `--judge-model` | | string | | Default model for prompt graders; explicit grader models take precedence |
-| `--output` | `-o` | string | | Write full EvaluationOutcome JSON |
+| `--output` | `-o` | string | | Write full EvaluationOutcome JSON; missing parent directories are created |
 | `--verbose` | `-v` | bool | false | Verbose output |
 
 ### Examples

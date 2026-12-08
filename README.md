@@ -1003,7 +1003,7 @@ Run an evaluation benchmark from a spec file.
 |------|-------|-------------|
 | `--context-dir <dir>` | | Fixture directory (default: `./fixtures` relative to spec) |
 | `--engine <name>` | | Override executor: `copilot-sdk`, `mock`, or `harbor` |
-| `--output <file>` | `-o` | Save results to JSON |
+| `--output <file>` | `-o` | Save results to JSON; missing parent directories are created |
 | `--output-dir <dir>` | | Directory for structured output; each run creates a UTC-timestamped subdirectory of `<dir>`. Mutually exclusive with `--output`. |
 | `--verbose` | `-v` | Detailed progress output |
 | `--transcript-dir <dir>` | | Save per-task transcript JSON files |
@@ -1842,7 +1842,7 @@ Graders an imported trial cannot support, such as `trigger`, workspace graders w
 |------|-------------|
 | `--eval <path>` | Original `eval.yaml` that supplies grader configuration |
 | `--dataset <dir>` | Exported Harbor dataset directory containing `waza-export.json` metadata |
-| `-o, --output <file>` | Write results JSON to this file (default: stdout) |
+| `-o, --output <file>` | Write results JSON to this file (default: stdout); missing parent directories are created |
 | `--skip-unsupported` | Record unsupported graders as skipped instead of failing the run |
 | `--judge-model <model>` | Model for `prompt` graders; enables host-side judging of the imported output |
 | `--programs-dir <dir>` | Run `program` graders on the host, resolving relative commands and file arguments against this directory (default with `--eval`: the eval directory) |
@@ -1941,7 +1941,7 @@ historical observations remain displayable.
 | `--workspace <dir>` | Agent workspace directory for file-based graders; must point to the agent's actual workspace (default: `.`) |
 | `--evidence-snapshot <path>` | Explicit reviewed snapshot for file-only regrading on Linux/macOS; requires `--task`, exactly one assessed matching run, and no explicit `--workspace`. |
 | `--judge-model <model>` | Model for prompt graders |
-| `-o, --output <file>` | Write full EvaluationOutcome JSON (compatible with `waza compare`) |
+| `-o, --output <file>` | Write full EvaluationOutcome JSON (compatible with `waza compare`); missing parent directories are created |
 | `-v, --verbose` | Verbose output |
 
 ```bash
