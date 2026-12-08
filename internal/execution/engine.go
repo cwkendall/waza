@@ -60,7 +60,9 @@ type ExecutionRequest struct {
 	WorkDir         string
 	Instructions    []InstructionFile
 	Tools           []copilot.Tool
-	Sandbox         *models.SandboxConfig
+	// Sandbox is omitted when nil so unsandboxed requests keep the frozen
+	// native CLIENT bytes written before this field existed.
+	Sandbox *models.SandboxConfig `json:"Sandbox,omitempty"`
 
 	MessageMode MessageMode
 	Streaming   bool
@@ -92,8 +94,9 @@ type ExecutionRequest struct {
 	WorkspaceDir string // Reuse an existing workspace directory (for follow-up prompts)
 	SkillName    string
 	// RequiredSkills names explicitly intended skill dependencies that must
-	// remain available alongside SkillName in sandboxed sessions.
-	RequiredSkills []string
+	// remain available alongside SkillName in sandboxed sessions. Omitted when
+	// empty, like Sandbox, to preserve frozen pre-sandbox request bytes.
+	RequiredSkills []string `json:"RequiredSkills,omitempty"`
 
 	// TaskName and TaskDescription carry test-case metadata so mock engines can
 	// echo them, enabling output_contains expectations that reference task-level
