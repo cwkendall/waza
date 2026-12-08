@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Amp executor.** `config.executor: amp` runs each trial through the Amp CLI
+  (`amp -x --stream-json`) with a pinned `config.model`, including scripted
+  follow-up turns in the same thread. Trials run outside the operator's Amp
+  configuration with only the target and required skills staged, threads are
+  labeled and archived when each trial ends, and a first turn that fails
+  before any thread exists is retried (`start_retries` in results). The
+  executor rejects prompt graders, MCP servers, mocks, responders and
+  `.agent.md` tool policies.
+
 ## [0.42.4] - 2026-12-08
 
 **Waza v0.42.4 hotfix.** This entry covers changes merged to `main` since
