@@ -105,10 +105,10 @@ func (r NativeSandboxProbeRunner) RunShell(ctx context.Context, workspace string
 	}
 	wrapped := &copilotSessionWrapper{inner: session, client: client, getStatus: client.GetStatus, processEnv: processEnv}
 	defer func() {
-		_ = wrapped.Disconnect() //nolint:errcheck // best-effort teardown of the probe session
+		_ = wrapped.Disconnect() // best-effort teardown of the probe session
 		deleteCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = client.DeleteSession(deleteCtx, session.SessionID) //nolint:errcheck // best-effort teardown of the probe session
+		_ = client.DeleteSession(deleteCtx, session.SessionID) // best-effort teardown of the probe session
 	}()
 	if err := wrapped.ConfigureSandbox(ctx, workspace, nil, resolved); err != nil {
 		return "", fmt.Errorf("configuring probe sandbox: %w", err)

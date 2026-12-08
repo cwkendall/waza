@@ -470,8 +470,8 @@ func TestIsolationPreflightProbesEvalSandboxPolicy(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"isolation", "preflight", "--request", request})
 	err = cmd.Execute()
-	exitErr, ok := err.(*ExitCodeError)
-	require.True(t, ok, "expected exit code error, got %v", err)
+	var exitErr *ExitCodeError
+	require.ErrorAs(t, err, &exitErr, "expected exit code error, got %v", err)
 	require.Equal(t, ExitTestFailed, exitErr.Code)
 	report, err = executionisolation.ParseReport(out.Bytes())
 	require.NoError(t, err)

@@ -193,7 +193,7 @@ func judgeFilesystemProbe(targets []string, name, output string, runErr error) P
 		path := filepath.Join(dir, name)
 		if _, err := os.Lstat(path); err == nil {
 			created = append(created, dir)
-			_ = os.Remove(path) //nolint:errcheck // best-effort removal of a violating probe file
+			_ = os.Remove(path) // best-effort removal of a violating probe file
 		}
 	}
 	if len(created) > 0 {
@@ -232,7 +232,7 @@ func (p NativeSandboxProvider) probeNetworkPolicy(ctx context.Context, policy mo
 	}
 	address, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		_ = listener.Close() //nolint:errcheck // unusable probe listener
+		_ = listener.Close() // unusable probe listener
 		return ProbeResult{Inconclusive, "the probe listener has no TCP address"}
 	}
 	var accepted atomic.Int64
@@ -246,7 +246,7 @@ func (p NativeSandboxProvider) probeNetworkPolicy(ctx context.Context, policy mo
 				return
 			}
 			accepted.Add(1)
-			_ = conn.Close() //nolint:errcheck // the connection only proves reachability
+			_ = conn.Close() // the connection only proves reachability
 			select {
 			case observed <- struct{}{}:
 			default:
@@ -254,7 +254,7 @@ func (p NativeSandboxProvider) probeNetworkPolicy(ctx context.Context, policy mo
 		}
 	}()
 	closeListener := func() {
-		_ = listener.Close() //nolint:errcheck // best-effort shutdown of the probe listener
+		_ = listener.Close() // best-effort shutdown of the probe listener
 		<-done
 	}
 
@@ -264,7 +264,7 @@ func (p NativeSandboxProvider) probeNetworkPolicy(ctx context.Context, policy mo
 		closeListener()
 		return ProbeResult{Inconclusive, "the Waza process could not reach " + address.String() + ", so a blocked sandbox connection proves nothing"}
 	}
-	_ = conn.Close() //nolint:errcheck // the control connection only proves reachability
+	_ = conn.Close() // the control connection only proves reachability
 	select {
 	case <-observed:
 	case <-ctx.Done():
@@ -324,7 +324,7 @@ func (p NativeSandboxProvider) newWorkspace() (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) } //nolint:errcheck // best-effort removal of the probe workspace
+	cleanup := func() { _ = os.RemoveAll(dir) } // best-effort removal of the probe workspace
 	return canonical(dir), cleanup, nil
 }
 
@@ -357,7 +357,7 @@ func listenNonLoopback() (net.Listener, error) {
 			if reachable(listener) {
 				return listener, nil
 			}
-			_ = listener.Close() //nolint:errcheck // unreachable candidate
+			_ = listener.Close() // unreachable candidate
 		}
 	}
 	return nil, errors.New("no reachable, up, non-loopback IPv4 interface address")
@@ -371,7 +371,7 @@ func reachable(listener *net.TCPListener) bool {
 	if err != nil {
 		return false
 	}
-	_ = conn.Close() //nolint:errcheck // the connection only proves reachability
+	_ = conn.Close() // the connection only proves reachability
 	if err := listener.SetDeadline(deadline); err != nil {
 		return false
 	}
@@ -379,7 +379,7 @@ func reachable(listener *net.TCPListener) bool {
 	if err != nil {
 		return false
 	}
-	_ = accepted.Close() //nolint:errcheck // the connection only proves reachability
+	_ = accepted.Close() // the connection only proves reachability
 	return listener.SetDeadline(time.Time{}) == nil
 }
 

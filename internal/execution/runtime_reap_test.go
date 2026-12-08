@@ -152,7 +152,7 @@ func TestUsageFallbackResumeKeepsSessionConfigDirectory(t *testing.T) {
 	require.NoError(t, session.Disconnect())
 
 	// The fake runtime has no shutdown history; only the resume matters here.
-	_, _ = session.ShutdownUsage(ctx) //nolint:errcheck // the fake reports no usage
+	_, _ = session.ShutdownUsage(ctx) // the fake reports no usage
 
 	data, err := os.ReadFile(recorded)
 	require.NoError(t, err, "usage fallback must resume the disconnected session")
