@@ -34,7 +34,7 @@ const ampSuccessStream = `{"type":"system","subtype":"init","cwd":"/tmp/ws","ses
 `
 
 const ampFailureStream = `{"type":"system","subtype":"init","cwd":"/tmp/ws","session_id":"T-fail","tools":[],"mcp_servers":[],"agent_mode":"anthropic/test-model"}
-{"type":"result","subtype":"error_during_execution","duration_ms":12,"is_error":true,"num_turns":0,"result":"model unavailable","session_id":"T-fail"}
+{"type":"result","subtype":"error_during_execution","duration_ms":12,"is_error":true,"num_turns":0,"error":"model unavailable","session_id":"T-fail"}
 `
 
 const ampInitOnlyStream = `{"type":"system","subtype":"init","cwd":"/tmp/ws","session_id":"T-hang","tools":[],"mcp_servers":[],"agent_mode":"anthropic/test-model"}

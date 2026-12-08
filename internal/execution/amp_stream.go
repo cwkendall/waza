@@ -52,6 +52,7 @@ type ampStreamLine struct {
 	AgentMode string      `json:"agent_mode"`
 	Message   *ampMessage `json:"message"`
 	Result    *string     `json:"result"`
+	Error     *string     `json:"error"` // reason on a failed result line
 	IsError   bool        `json:"is_error"`
 	NumTurns  *int        `json:"num_turns"`
 	Duration  *int64      `json:"duration_ms"`
@@ -223,7 +224,11 @@ func applyAmpResult(line *ampStreamLine, result *ampStreamResult, usage **models
 	result.HasResult = true
 	result.ResultSubtype = line.Subtype
 	result.IsError = line.IsError
-	if line.Result != nil {
+	// A failed run carries its reason in error, a successful one its answer in result.
+	switch {
+	case line.IsError && line.Error != nil:
+		result.FinalOutput = *line.Error
+	case line.Result != nil:
 		result.FinalOutput = *line.Result
 	}
 	if line.Duration != nil {
