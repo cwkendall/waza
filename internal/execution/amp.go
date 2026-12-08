@@ -742,11 +742,12 @@ func runAmpArchive(parent context.Context, cliPath, settingsPath, configHome, th
 	return strings.TrimSpace(stderr.String()), err
 }
 
-// ampEnv is the process environment with XDG_CONFIG_HOME replaced.
+// ampEnv is the process environment with XDG_CONFIG_HOME replaced and
+// AMP_TOOLBOX removed, so the operator's toolbox tools (tb__*) stay out of trials.
 func ampEnv(configHome string) []string {
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+		if !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") && !strings.HasPrefix(kv, "AMP_TOOLBOX=") {
 			env = append(env, kv)
 		}
 	}

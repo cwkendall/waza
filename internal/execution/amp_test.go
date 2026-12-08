@@ -135,6 +135,7 @@ if [ "$(wc -l < "$log.launches")" -le "${FAKE_AMP_RESETS:-0}" ]; then
 fi
 pwd -P > "$log.cwd"
 printf '%s' "$XDG_CONFIG_HOME" > "$log.xdg"
+printf '%s' "${AMP_TOOLBOX-unset}" > "$log.toolbox"
 : > "$log.args"
 for a in "$@"; do printf '%s\0' "$a" >> "$log.args"; done
 case "$FAKE_AMP_MODE" in
@@ -269,6 +270,7 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	fake := newFakeAmp(t, "success", ampSuccessStream)
 	skillRoot := t.TempDir()
 	writeSkill(t, skillRoot, "my-skill")
+	t.Setenv("AMP_TOOLBOX", t.TempDir())
 	engine := startAmpEngine(t, "anthropic/default-model")
 
 	resp, err := engine.Execute(context.Background(), &ExecutionRequest{
@@ -333,6 +335,9 @@ func TestAmpEngine_AssistedRunSuccess(t *testing.T) {
 	entries, err := os.ReadDir(string(xdg))
 	require.NoError(t, err, "XDG_CONFIG_HOME is a real directory")
 	assert.Empty(t, entries, "no personal Amp config (AGENTS.md, skills) reaches a trial")
+	toolbox, err := os.ReadFile(fake.log + ".toolbox")
+	require.NoError(t, err)
+	assert.Equal(t, "unset", string(toolbox), "the operator's toolbox tools (tb__*) do not reach a trial")
 	assert.Nil(t, fake.archiveCalls(), "a turn leaves the thread open; the trial archives it after its last turn")
 	model, ok := flagValue(args, "-m")
 	require.True(t, ok)
