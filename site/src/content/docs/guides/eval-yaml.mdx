@@ -497,8 +497,10 @@ through the Amp CLI. Waza uses `AMP_CLI_PATH` when it is set and otherwise runs
 - Each task runs in a new temporary workspace outside any Git repository. For
   assisted runs, Waza copies the target skill and every `config.required_skills`
   skill into `.agents/skills/<name>/` in that workspace so Amp discovers them;
-  baseline runs receive no skills. Copied skill files are part of the captured
-  workspace.
+  baseline runs receive no skills. A task fails before amp starts when its
+  fixtures already contain one of those skill directories, so a stale copy
+  cannot replace the skill under test. Copied skill files are part of the
+  captured workspace.
 - Amp has no system-prompt flag, so the injected skill body, trigger routing
   instruction and instruction files are placed before the task prompt.
 - A generated settings file rejects every MCP server, disables global and

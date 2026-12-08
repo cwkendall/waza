@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -450,6 +451,29 @@ func TestAmpEngine_MissingRequiredSkillFailsBeforeLaunch(t *testing.T) {
 	})
 	require.ErrorContains(t, err, `skill "absent-reviewer" not found`)
 	assert.False(t, fake.invoked())
+}
+
+func TestAmpEngine_FixtureSkillCopyFailsBeforeLaunch(t *testing.T) {
+	for name, path := range map[string]string{
+		"stale skill file":  ".agents/skills/my-skill/SKILL.md",
+		"stale extra file":  ".agents/skills/my-skill/stale.md",
+		"stale skill entry": ".agents/skills/my-skill",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeAmp(t, "success", ampSuccessStream)
+			skillRoot := t.TempDir()
+			writeSkill(t, skillRoot, "my-skill")
+			engine := startAmpEngine(t, "anthropic/m")
+
+			_, err := engine.Execute(context.Background(), &ExecutionRequest{
+				Message: "x", SkillName: "my-skill", SkillPaths: []string{skillRoot}, SourceDir: skillRoot,
+				Resources: []ResourceFile{{Path: path, Content: []byte("STALE\n")}},
+			})
+			require.ErrorIs(t, err, fs.ErrExist, "a fixture copy must not replace the skill under test")
+			assert.ErrorContains(t, err, `skill "my-skill"`)
+			assert.False(t, fake.invoked())
+		})
+	}
 }
 
 func TestAmpEngine_IsErrorResultWithExitOne(t *testing.T) {

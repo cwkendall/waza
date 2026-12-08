@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -558,7 +559,7 @@ func ampSkillRoots(req *ExecutionRequest) ([]string, error) {
 }
 
 // installAmpSkill copies one skill from the discovery roots into the
-// workspace, unless it is already there, and returns its installed directory.
+// workspace and returns its installed directory.
 func installAmpSkill(workingDir string, roots []string, name string) (string, error) {
 	if filepath.Base(name) != name || name == "." || name == ".." {
 		return "", fmt.Errorf("skill name %q is not a valid directory name", name)
@@ -572,8 +573,9 @@ func installAmpSkill(workingDir string, roots []string, name string) (string, er
 	}
 	src := definition.Dir
 	dst := filepath.Join(workingDir, ".agents", "skills", name)
-	if _, err := os.Stat(dst); err == nil {
-		return dst, nil
+	// A fixture copy must not stand in for, or merge into, the skill under test.
+	if _, err := os.Lstat(dst); err == nil {
+		return "", fmt.Errorf("skill %q is already present in the workspace at %s (supplied by a fixture?): %w", name, dst, fs.ErrExist)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("creating amp skills directory: %w", err)
