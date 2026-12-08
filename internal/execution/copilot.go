@@ -2637,9 +2637,22 @@ var (
 	offlineDefinitionReader = definitionReader{read: workspace.ReadSkillDefinition, strictSkill: true}
 )
 
+// errUnsafeDefinition marks a symlinked or non-regular definition file. It
+// wraps fs.ErrNotExist so sandbox resolution treats that candidate as absent
+// rather than aborting the walk over its siblings.
+var errUnsafeDefinition = fmt.Errorf("definition is a symlink or not a regular file: %w", fs.ErrNotExist)
+
 // readRegularDefinition reads a definition file without following a symlinked
 // final component, so sandbox grants cannot be redirected outside their roots.
+// A symlinked or non-regular definition reads as errUnsafeDefinition.
 func readRegularDefinition(path string) (data []byte, err error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("reading %q: %w", path, errUnsafeDefinition)
+	}
 	root, err := safeio.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -2786,6 +2799,9 @@ func findAgentDefinition(root *safeio.Root, dir string, logRaw bool, reader defi
 		if !entry.IsDir() && skill.IsAgentFile(entry.Name()) {
 			agentPath := filepath.Join(dir, entry.Name())
 			agentData, readErr := reader.read(agentPath)
+			if errors.Is(readErr, errUnsafeDefinition) {
+				continue
+			}
 			if readErr != nil {
 				return nil, fmt.Errorf("reading agent %q: %w", agentPath, readErr)
 			}

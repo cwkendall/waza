@@ -612,8 +612,39 @@ func TestResolveSandboxSkillDirs_RejectsSymlinkedDefinitions(t *testing.T) {
 
 			_, err := resolveSandboxSkillDirs([]string{root}, tc.skillName, nil)
 
-			require.ErrorContains(t, err, "contains symlink")
-			require.ErrorContains(t, err, tc.definitionName)
+			require.ErrorContains(t, err, "skills not found in declared skill discovery roots: target")
+		})
+	}
+}
+
+func TestResolveSandboxSkillDirs_SymlinkedSiblingDoesNotBlockTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		definitionName string
+		targetName     string
+	}{
+		{name: "skill", definitionName: "SKILL.md", targetName: "SKILL.md"},
+		{name: "agent", definitionName: "sibling.agent.md", targetName: "target.agent.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newSandboxTestRoot(t)
+			// "a-sibling" sorts before "target", so discovery reaches it first.
+			siblingDir := filepath.Join(root, "a-sibling")
+			targetDir := filepath.Join(root, "target")
+			outside := t.TempDir()
+			require.NoError(t, os.Mkdir(siblingDir, 0o755))
+			require.NoError(t, os.Mkdir(targetDir, 0o755))
+			outsideDefinition := filepath.Join(outside, tc.definitionName)
+			require.NoError(t, os.WriteFile(outsideDefinition, []byte("---\nname: a-sibling\ndescription: outside\n---\n"), 0o644))
+			require.NoError(t, os.Symlink(outsideDefinition, filepath.Join(siblingDir, tc.definitionName)))
+			require.NoError(t, os.WriteFile(filepath.Join(targetDir, tc.targetName), []byte("---\nname: target\ndescription: target\n---\n"), 0o644))
+
+			dirs, err := resolveSandboxSkillDirs([]string{root}, "target", nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{targetDir}, dirs)
+
+			_, err = resolveSandboxSkillDirs([]string{root}, "a-sibling", nil)
+			require.ErrorContains(t, err, "skills not found in declared skill discovery roots: a-sibling")
 		})
 	}
 }
