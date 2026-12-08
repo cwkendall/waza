@@ -19,6 +19,15 @@ function summarizeRuns(runs: RunSummary[]): SummaryResponse {
   const sources = new Set(runs.map((run) => run.costSource).filter(Boolean));
   const costSource =
     sources.size === 1 ? ([...sources][0] as CostSource) : sources.size > 1 ? "mixed" : undefined;
+  // Match the server: average only runs that report AI credits, and leave the
+  // average unavailable when none do.
+  const credits = runs
+    .map((run) => run.aiCredits)
+    .filter((value): value is number => value != null);
+  const avgAICredits =
+    credits.length > 0
+      ? credits.reduce((sum, value) => sum + value, 0) / credits.length
+      : undefined;
 
   return {
     totalRuns,
@@ -26,6 +35,7 @@ function summarizeRuns(runs: RunSummary[]): SummaryResponse {
     passRate: totalTasks > 0 ? (passCount / totalTasks) * 100 : 0,
     avgTokens: average((run) => run.tokens),
     avgPremiumRequests: average((run) => run.premiumRequests ?? 0),
+    avgAICredits,
     avgCost: average((run) => run.cost),
     avgDuration: average((run) => run.duration),
     costSource,
