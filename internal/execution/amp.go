@@ -318,6 +318,11 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, wor
 		_, _ = io.Copy(io.Discard, stdout)
 	}
 	run.waitErr = <-waitDone
+	if errors.Is(run.waitErr, exec.ErrWaitDelay) {
+		// amp exited 0 but a process it left behind still held its output
+		// open; the stream's result event decides the outcome.
+		run.waitErr = nil
+	}
 	// Remove anything the agent left running in amp's process group.
 	killAmpProcessGroup(cmd)
 	run.cause = context.Cause(runCtx)

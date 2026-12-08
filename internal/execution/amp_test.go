@@ -158,6 +158,11 @@ case "$FAKE_AMP_MODE" in
   silent)
     sleep 30
     ;;
+  linger)
+    cat "$FAKE_AMP_STREAM"
+    sleep 30 &
+    exit 0
+    ;;
 esac
 `
 
@@ -541,6 +546,16 @@ func TestAmpEngine_SuccessExitWithoutResultFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Success)
 	assert.Equal(t, "amp stream ended without a result event", resp.ErrorMsg)
+}
+
+func TestAmpEngine_SuccessWhileLeftoverProcessHoldsOutputOpen(t *testing.T) {
+	newFakeAmp(t, "linger", ampSuccessStream)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	assert.True(t, resp.Success, resp.ErrorMsg)
+	assert.Equal(t, "DONE", resp.FinalOutput)
 }
 
 func TestAmpEngine_MissingModelFailsWithoutLaunching(t *testing.T) {
