@@ -357,7 +357,12 @@ func inspectCapabilities(r *Report, spec *models.EvalSpec) {
 		r.add("runtime.executor", Unsupported, r.Source, "", "", meaning, "Select an implemented executor or a reader that explicitly supports this backend.")
 	}
 	r.Capabilities = append(r.Capabilities, Capability{Name: "task_execution", State: state, Meaning: meaning})
-	for _, name := range []string{"mcp_servers", "command_mocks", "runtime_tool_boundary", "native_sandbox"} {
+	capabilities := []string{"mcp_servers", "command_mocks", "runtime_tool_boundary"}
+	sandboxRequested := spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled
+	if sandboxRequested {
+		capabilities = append(capabilities, "native_sandbox")
+	}
+	for _, name := range capabilities {
 		support := Unsupported
 		if spec.Config.EngineType == "copilot-sdk" {
 			support = Verified
@@ -365,7 +370,7 @@ func inspectCapabilities(r *Report, spec *models.EvalSpec) {
 		r.Capabilities = append(r.Capabilities, Capability{Name: name, State: support,
 			Meaning: "Static capability only; not proof of configuration enforcement or task success."})
 	}
-	if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled {
+	if sandboxRequested {
 		r.Dependencies = append(r.Dependencies, Dependency{Kind: "boundary", Name: "native_sandbox", Mode: "requested-native-sandbox", State: Unresolved})
 		r.add("sandbox.requested_policy", Unresolved, r.Source, "", "",
 			"Copilot-native sandbox policy is requested; host support, the Copilot runtime version and actual enforcement are not checked offline.",

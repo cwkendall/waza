@@ -367,16 +367,25 @@ func TestInspectSandboxCapabilityIsRequestedNotVerified(t *testing.T) {
 		capability State
 		requested  bool
 	}{
-		{"mock executor", validEval, Unsupported, false},
-		{"copilot without sandbox", strings.ReplaceAll(validEval, "executor: mock", "executor: copilot-sdk"), Verified, false},
+		{"mock executor", validEval, "", false},
+		{"copilot without sandbox", strings.ReplaceAll(validEval, "executor: mock", "executor: copilot-sdk"), "", false},
 		{"copilot sandbox requested", sandboxed, Verified, true},
-		{"copilot sandbox disabled", strings.ReplaceAll(sandboxed, "enabled: true", "enabled: false"), Verified, false},
+		{"copilot sandbox disabled", strings.ReplaceAll(sandboxed, "enabled: true", "enabled: false"), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := writeSuite(t, tc.eval, validTask)
 			r := Inspect(path, Options{})
-			require.Contains(t, r.Capabilities, Capability{Name: "native_sandbox", State: tc.capability,
-				Meaning: "Static capability only; not proof of configuration enforcement or task success."})
+			var names []string
+			for _, capability := range r.Capabilities {
+				names = append(names, capability.Name)
+			}
+			require.Contains(t, names, "runtime_tool_boundary", "the report must list static capabilities")
+			if tc.capability == "" {
+				require.NotContains(t, names, "native_sandbox", "an unsandboxed spec must not report native_sandbox")
+			} else {
+				require.Contains(t, r.Capabilities, Capability{Name: "native_sandbox", State: tc.capability,
+					Meaning: "Static capability only; not proof of configuration enforcement or task success."})
+			}
 			require.Equal(t, tc.requested, hasDiagnostic(r, "sandbox.requested_policy", Unresolved), "%+v", r.Diagnostics)
 			require.False(t, hasDiagnostic(r, "sandbox.requested_policy", Verified), "preflight never verifies enforcement")
 			require.False(t, r.Failed(false), "%+v", r.Diagnostics)

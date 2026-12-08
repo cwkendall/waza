@@ -294,9 +294,9 @@ unused. `waza run` applies the same dependency rule to the tasks selected to run
 MCP fixture responses and matchers are parsed
 without starting a mock. External schema references are not fetched.
 
-The `native_sandbox` capability reports whether the selected executor can apply
-Copilot's native OS sandbox. An enabled `config.sandbox` block adds an
-`unresolved` `sandbox.requested_policy` diagnostic and a `boundary` dependency:
+An enabled `config.sandbox` block adds a `native_sandbox` capability, which
+reports whether the selected executor can apply Copilot's native OS sandbox,
+an `unresolved` `sandbox.requested_policy` diagnostic and a `boundary` dependency:
 preflight records the requested policy but never verifies host support, runtime
 version or enforcement. Nonempty eval or task `command_mocks` with an enabled
 sandbox are invalid, matching execution; an explicit empty task list remains
