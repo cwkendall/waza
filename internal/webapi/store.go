@@ -578,6 +578,9 @@ func cloneRunSummary(summary RunSummary) RunSummary {
 		skill := *summary.Skill
 		summary.Skill = &skill
 	}
+	summary.Skills = slices.Clone(summary.Skills)
+	summary.TaskIDs = slices.Clone(summary.TaskIDs)
+	summary.TaskStatuses = slices.Clone(summary.TaskStatuses)
 	summary.AICredits = cloneFloat64(summary.AICredits)
 	summary.WeightedScore = cloneFloat64(summary.WeightedScore)
 	if summary.ModelUsage != nil {
