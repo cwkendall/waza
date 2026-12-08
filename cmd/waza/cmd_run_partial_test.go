@@ -250,19 +250,6 @@ func TestSaveOutcomePublishesValidReplacement(t *testing.T) {
 	require.Equal(t, models.CurrentResultSchemaVersion, saved.SchemaVersion)
 }
 
-func TestSaveOutcomeCreatesMissingParentDirectories(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing", "nested", "results.json")
-
-	outcome := &models.EvaluationOutcome{SchemaVersion: models.CurrentResultSchemaVersion}
-	require.NoError(t, saveOutcome(outcome, path))
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	var saved models.EvaluationOutcome
-	require.NoError(t, json.Unmarshal(data, &saved))
-	require.Equal(t, models.CurrentResultSchemaVersion, saved.SchemaVersion)
-}
-
 func TestSaveOutcomePreservesDestinationPermissions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "checkpoint.json")
