@@ -151,7 +151,7 @@ type SandboxConfig struct {
 	ReadwritePaths       []string `yaml:"readwrite_paths,omitempty" json:"readwrite_paths,omitempty"`
 }
 
-// ResolvePaths expands and canonicalises configured host paths so every
+// ResolvePaths expands and canonicalizes configured host paths so every
 // consumer uses the same effective sandbox identity and policy.
 func (s SandboxConfig) ResolvePaths() (SandboxConfig, error) {
 	var err error

@@ -12,7 +12,7 @@ Waza will optionally configure the Copilot SDK executor to run model-visible com
 
 Waza will not implement a second process sandbox, shell wrapper, chroot, or platform-specific policy engine.
 
-## Standardised solution
+## Standardized solution
 
 The Copilot SDK is Waza's control plane; the Copilot CLI runtime is the execution layer. Waza derives a least-privilege policy from existing eval declarations and sends it to the CLI through the SDK's session RPCs. Copilot and MXC translate the same policy to the supported operating-system backend. Waza does not generate Seatbelt profiles, invoke bubblewrap, or manage Windows ProcessContainer itself.
 
@@ -60,11 +60,11 @@ When enabled, Waza derives filesystem access from existing eval declarations:
 | Fresh task workspace | Read/write |
 | Explicit `skill_directories` | Read-only and executable through Copilot's native skill loading |
 | `inputs.files` fixtures | Read/write after Waza copies them into the workspace |
-| Git resources | Read/write after Waza materialises them inside the workspace |
+| Git resources | Read/write after Waza materializes them inside the workspace |
 | System temporary directory | Denied |
 | Waza launch directory and other host paths | Denied |
 
-Eval authors use `skill_directories`, `inputs.files`, and Git resources as the single source of truth for evaluated content. Optional `readonly_paths` and `readwrite_paths` exist only for declared host prerequisites that Copilot cannot materialise, such as a package cache or enterprise CA bundle. Values must be absolute after `~` and environment-variable expansion; references to unset or empty variables and paths that do not exist fail validation. Waza resolves symlinks before granting access and rejects paths that overlap the system temp root or receive both read-only and read/write grants. The lists default to empty and never replace the workspace or skill permissions.
+Eval authors use `skill_directories`, `inputs.files`, and Git resources as the single source of truth for evaluated content. Optional `readonly_paths` and `readwrite_paths` exist only for declared host prerequisites that Copilot cannot materialize, such as a package cache or enterprise CA bundle. Values must be absolute after `~` and environment-variable expansion; references to unset or empty variables and paths that do not exist fail validation. Waza resolves symlinks before granting access and rejects paths that overlap the system temp root or receive both read-only and read/write grants. The lists default to empty and never replace the workspace or skill permissions.
 
 Waza treats declared `skill_directories` as discovery roots, resolves the selected target and `required_skills` with the same SKILL.md/agent discovery semantics used by execution, and passes only those concrete canonical directories to Copilot's native skill loader and read-only sandbox policy. This lets invoked skills run bundled scripts relative to their own definitions without exposing undeclared siblings or unrelated discovery-root contents. A symlinked or non-regular `SKILL.md` or `.agent.md` is treated as absent for that candidate, so it never becomes a grant and does not block resolution of other skills; a selected skill defined only that way fails as not found. On Windows, Copilot local sandboxing currently requires a Windows Insiders build.
 
@@ -81,7 +81,7 @@ The runner passes the eval sandbox configuration and resolved skill directories 
 3. delegates permission requests only for sandbox-governed built-in operations and configured custom or MCP tools, rejecting sandbox bypass, interactive managed-policy approval, unsupported control-plane capabilities, and unknown request types; and
 4. fails the task closed if Copilot policy configuration fails, disconnecting and deleting the affected session even when it was resumed. Cleanup uses an independent bounded context, and cleanup failures are included in the returned error.
 
-An omitted or disabled `sandbox` block sends no sandbox configuration RPC and uses the existing Copilot client process configuration. Disabled path lists are not resolved for execution or caching, and a disabled block has the same cache key contribution as an omitted block. The field itself still requires a scenario eval with schema 2.0 and the `copilot-sdk` executor, including when disabled; legacy 1.x schema versions are frozen and reject it. Waza therefore never weakens a sandbox policy inherited from Copilot or an organisation and does not change existing evaluations that omit the block.
+An omitted or disabled `sandbox` block sends no sandbox configuration RPC and uses the existing Copilot client process configuration. Disabled path lists are not resolved for execution or caching, and a disabled block has the same cache key contribution as an omitted block. The field itself still requires a scenario eval with schema 2.0 and the `copilot-sdk` executor, including when disabled; legacy 1.x schema versions are frozen and reject it. Waza therefore never weakens a sandbox policy inherited from Copilot or an organization and does not change existing evaluations that omit the block.
 
 ## Copilot process environment
 
@@ -126,7 +126,7 @@ the provider `unavailable` for the run. See
 
 ## Verification
 
-Deterministic tests cover configuration parsing, workspace/skill policy derivation, safe defaults, explicit capability opt-ins, bypass rejection, configuration failure, unset path variables, opt-in environment sanitisation, no-op disabled configuration, canonical workspace/path and overlap validation, and capture-time exclusion of file, directory, chained, and dangling symlinks.
+Deterministic tests cover configuration parsing, workspace/skill policy derivation, safe defaults, explicit capability opt-ins, bypass rejection, configuration failure, unset path variables, opt-in environment sanitization, no-op disabled configuration, canonical workspace/path and overlap validation, and capture-time exclusion of file, directory, chained, and dangling symlinks.
 
 An opt-in live Copilot test uses disposable files only. It must demonstrate that a model-visible shell can read and write its task workspace and execute a read-only skill script, while reads and writes outside the boundary fail and leave no escaped files. A concurrent live test gives two sessions different path policies and proves neither can use the other's access. The tests run only when live Copilot tests are explicitly enabled.
 
