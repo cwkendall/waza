@@ -3263,19 +3263,18 @@ func (r *EvalRunner) loadInstructionFiles(tc *models.TestCase) ([]execution.Inst
 		return nil, nil, fmt.Errorf("instruction_files require a context/fixtures directory")
 	}
 
+	// Open the context directory at the first read, after that path is
+	// validated, so path and read errors name the instruction file.
+	useRoot := r.requestInputs == nil && r.requestFiles == nil
 	var root *safeio.Root
-	if r.requestInputs == nil && r.requestFiles == nil {
-		var err error
-		root, err = safeio.OpenRoot(fixtureDir)
-		if err != nil {
-			return nil, nil, fmt.Errorf("opening context directory for instruction_files: %w", err)
+	defer func() {
+		if root == nil {
+			return
 		}
-		defer func() {
-			if err := root.Close(); err != nil {
-				slog.Warn("closing instruction file context directory", "path", fixtureDir, "error", err)
-			}
-		}()
-	}
+		if err := root.Close(); err != nil {
+			slog.Warn("closing instruction file context directory", "path", fixtureDir, "error", err)
+		}
+	}()
 
 	instructions := make([]execution.InstructionFile, 0, len(paths))
 	resources := make([]execution.ResourceFile, 0, len(paths))
@@ -3283,6 +3282,11 @@ func (r *EvalRunner) loadInstructionFiles(tc *models.TestCase) ([]execution.Inst
 		cleanPath, _, err := resolveContextFile(fixtureDir, path, "instruction_files")
 		if err != nil {
 			return nil, nil, err
+		}
+		if useRoot && root == nil {
+			if root, err = safeio.OpenRoot(fixtureDir); err != nil {
+				return nil, nil, fmt.Errorf("reading instruction file %q: opening context directory: %w", path, err)
+			}
 		}
 
 		var content []byte
