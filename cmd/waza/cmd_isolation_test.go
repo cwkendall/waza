@@ -387,6 +387,9 @@ func (*denyingNativeRunner) HostSupport(context.Context) (bool, string, error) {
 func (r *denyingNativeRunner) RunShell(_ context.Context, _ string, policy models.SandboxConfig, script string) (string, error) {
 	r.policies = append(r.policies, policy)
 	var out strings.Builder
+	if strings.Contains(script, "echo 'WAZA bash ok'") {
+		out.WriteString("WAZA bash ok\n")
+	}
 	for _, line := range strings.Split(script, "\n") {
 		start := strings.Index(line, "else echo 'WAZA ")
 		if start < 0 {

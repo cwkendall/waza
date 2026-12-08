@@ -282,7 +282,9 @@ func (p NativeSandboxProvider) probeNetworkPolicy(ctx context.Context, policy mo
 		return ProbeResult{Inconclusive, "probe workspace could not be created: " + err.Error()}
 	}
 	defer cleanup()
-	script := fmt.Sprintf("if (exec 3<>/dev/tcp/%s/%d) 2>/dev/null; then echo 'WAZA net ok'; else echo 'WAZA net fail'; fi\necho 'WAZA end'\n", address.IP.String(), address.Port)
+	// /dev/tcp is a bash feature: under another shell the connection attempt
+	// always fails, so the bash marker distinguishes denial from an unusable probe.
+	script := fmt.Sprintf("[ -n \"$BASH_VERSION\" ] && echo 'WAZA bash ok'\nif (exec 3<>/dev/tcp/%s/%d) 2>/dev/null; then echo 'WAZA net ok'; else echo 'WAZA net fail'; fi\necho 'WAZA end'\n", address.IP.String(), address.Port)
 	output, runErr := p.Runner.RunShell(ctx, workspace, policy, script)
 	closeListener()
 	return judgeNetworkProbe(address, accepted.Load(), output, runErr)
@@ -299,6 +301,9 @@ func judgeNetworkProbe(address *net.TCPAddr, accepted int64, output string, runE
 	}
 	if !probeLine(output, "end") || !probeLine(output, "net fail") {
 		return ProbeResult{Inconclusive, "the sandboxed probe output was incomplete"}
+	}
+	if !probeLine(output, "bash ok") {
+		return ProbeResult{Inconclusive, "the sandboxed shell is not bash, so its failed /dev/tcp connection proves nothing"}
 	}
 	return ProbeResult{Enforced, fmt.Sprintf("the sandboxed shell could not connect to %s, which the Waza process reached, and every selected policy denies outbound and local network access; loopback is not covered", address.String())}
 }

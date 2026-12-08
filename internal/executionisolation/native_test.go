@@ -55,6 +55,9 @@ func denyingShell(_ *testing.T, _ string, script string) (string, error) {
 		}
 		lines = append(lines, "WAZA "+match[1]+" fail")
 	}
+	if strings.Contains(script, "echo 'WAZA bash ok'") {
+		lines = append([]string{"WAZA bash ok"}, lines...)
+	}
 	return strings.Join(append(lines, "WAZA end"), "\n") + "\n", nil
 }
 
@@ -248,6 +251,37 @@ func TestNativeSandboxNetworkProbe(t *testing.T) {
 		provider := nativeProvider(t, &fakeNativeRunner{supported: true, run: func(*testing.T, string, string) (string, error) { return "WAZA end\n", nil }}, models.SandboxConfig{Enabled: true})
 		result := claimFor(t, provider.Discover(context.Background()), Network).Probe(context.Background())
 		require.Equal(t, Inconclusive, result.Outcome, result.Detail)
+	})
+	t.Run("a denial without the bash marker is inconclusive", func(t *testing.T) {
+		nonBash := func(*testing.T, string, string) (string, error) { return "WAZA net fail\nWAZA end\n", nil }
+		provider := nativeProvider(t, &fakeNativeRunner{supported: true, run: nonBash}, models.SandboxConfig{Enabled: true})
+		result := claimFor(t, provider.Discover(context.Background()), Network).Probe(context.Background())
+		require.Equal(t, Inconclusive, result.Outcome, result.Detail)
+		require.Contains(t, result.Detail, "not bash")
+	})
+	t.Run("an unsandboxed non-bash shell is inconclusive", func(t *testing.T) {
+		shell := ""
+		for _, candidate := range []string{"dash", "zsh"} {
+			if path, err := exec.LookPath(candidate); err == nil {
+				shell = path
+				break
+			}
+		}
+		if shell == "" {
+			t.Skip("no dash or zsh shell is installed")
+		}
+		run := func(t *testing.T, workspace, script string) (string, error) {
+			t.Helper()
+			cmd := exec.Command(shell, "-c", script)
+			cmd.Dir = workspace
+			cmd.Env = append(os.Environ(), "BASH_VERSION=")
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		provider := nativeProvider(t, &fakeNativeRunner{supported: true, run: run}, models.SandboxConfig{Enabled: true})
+		result := claimFor(t, provider.Discover(context.Background()), Network).Probe(context.Background())
+		require.Equal(t, Inconclusive, result.Outcome, result.Detail)
+		require.Contains(t, result.Detail, "not bash")
 	})
 }
 
