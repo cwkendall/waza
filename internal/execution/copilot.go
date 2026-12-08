@@ -2603,8 +2603,10 @@ func ResolveSkillDirectories(searchRoots, names []string) ([]string, error) {
 
 // ResolveSkillDirectory resolves one selected skill or agent name to its
 // concrete canonical directory beneath the supplied discovery roots.
+// Definitions are read without following a symlinked final component, because
+// the resolved directory becomes a sandbox grant.
 func ResolveSkillDirectory(searchRoots []string, name string) (string, bool, error) {
-	definition, err := findSkillDefinition(searchRoots, name)
+	definition, err := findSkillDefinitionWithReader(searchRoots, name, true, sandboxDefinitionReader)
 	if err != nil {
 		return "", false, err
 	}
@@ -2630,12 +2632,13 @@ type definitionReader struct {
 }
 
 var (
-	runtimeDefinitionReader = definitionReader{read: readRegularDefinition}
+	runtimeDefinitionReader = definitionReader{read: os.ReadFile}
+	sandboxDefinitionReader = definitionReader{read: readRegularDefinition}
 	offlineDefinitionReader = definitionReader{read: workspace.ReadSkillDefinition, strictSkill: true}
 )
 
 // readRegularDefinition reads a definition file without following a symlinked
-// final component, so sandboxed runs cannot be redirected outside granted roots.
+// final component, so sandbox grants cannot be redirected outside their roots.
 func readRegularDefinition(path string) (data []byte, err error) {
 	root, err := safeio.OpenRoot(filepath.Dir(path))
 	if err != nil {
