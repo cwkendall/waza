@@ -47,11 +47,12 @@ func TestHandleRunsIncludesOptionalFilterFacets(t *testing.T) {
 		TestOutcomes: []models.TestOutcome{
 			{
 				TestID: "extract-workbook",
+				Status: models.StatusPassed,
 				Runs: []models.RunResult{{
 					SkillInvocations: []models.SkillInvocation{{Name: "observed-skill"}},
 				}},
 			},
-			{TestID: "write-test-case"},
+			{TestID: "write-test-case", Status: models.StatusFailed},
 		},
 	}
 	writeOutcomeFile(t, filepath.Join(dir, "faceted-run.json"), outcome)
@@ -76,6 +77,9 @@ func TestHandleRunsIncludesOptionalFilterFacets(t *testing.T) {
 	}
 	if want := []string{"extract-workbook", "write-test-case"}; !slices.Equal(runs[0].TaskIDs, want) {
 		t.Errorf("expected task IDs %v, got %v", want, runs[0].TaskIDs)
+	}
+	if want := []string{"failed", "passed"}; !slices.Equal(runs[0].TaskStatuses, want) {
+		t.Errorf("expected sorted task statuses %v, got %v", want, runs[0].TaskStatuses)
 	}
 	if runs[0].Engine != "copilot-sdk" {
 		t.Errorf("expected engine copilot-sdk, got %q", runs[0].Engine)
@@ -331,9 +335,6 @@ func TestOutcomeToDetailMapsStatsTranscriptAndDigest(t *testing.T) {
 
 	if detail.Outcome != "failed" {
 		t.Errorf("expected failed outcome, got %q", detail.Outcome)
-	}
-	if !slices.Equal(detail.TaskStatuses, []string{"failed", "passed"}) {
-		t.Errorf("expected sorted task statuses, got %v", detail.TaskStatuses)
 	}
 	if len(detail.Tasks) != 2 {
 		t.Fatalf("expected 2 tasks, got %d", len(detail.Tasks))

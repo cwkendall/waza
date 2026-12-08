@@ -109,20 +109,13 @@ func (fs *FileStore) Reload() error {
 	return fs.load()
 }
 
-func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
-	outcome := "passed"
-	if o.Digest.Failed > 0 || o.Digest.Errors > 0 {
-		outcome = "failed"
-	}
-
-	tokens := 0
-	premiumRequests := 0.0
-	var perRunUsage []*models.UsageStats
+// runFilterFacets returns the sorted skills (declared and invoked), task IDs
+// and task statuses that the dashboard's run filters offer for a run.
+func runFilterFacets(o *models.EvaluationOutcome) (skills, taskIDs, taskStatuses []string) {
 	skillSet := make(map[string]struct{})
 	if o.SkillTested != "" {
 		skillSet[o.SkillTested] = struct{}{}
 	}
-	var taskIDs []string
 	taskStatusSet := make(map[string]struct{})
 	for _, t := range o.TestOutcomes {
 		if t.TestID != "" {
@@ -137,6 +130,33 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 					skillSet[skill.Name] = struct{}{}
 				}
 			}
+		}
+	}
+	skills = make([]string, 0, len(skillSet))
+	for skill := range skillSet {
+		skills = append(skills, skill)
+	}
+	taskStatuses = make([]string, 0, len(taskStatusSet))
+	for status := range taskStatusSet {
+		taskStatuses = append(taskStatuses, status)
+	}
+	sort.Strings(skills)
+	sort.Strings(taskIDs)
+	sort.Strings(taskStatuses)
+	return skills, taskIDs, taskStatuses
+}
+
+func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
+	outcome := "passed"
+	if o.Digest.Failed > 0 || o.Digest.Errors > 0 {
+		outcome = "failed"
+	}
+
+	tokens := 0
+	premiumRequests := 0.0
+	var perRunUsage []*models.UsageStats
+	for _, t := range o.TestOutcomes {
+		for _, r := range t.Runs {
 			if r.SessionDigest.Usage != nil {
 				tokens += r.SessionDigest.Usage.InputTokens + r.SessionDigest.Usage.OutputTokens
 				premiumRequests += r.SessionDigest.Usage.PremiumRequests
@@ -150,18 +170,8 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 			}
 		}
 	}
-	skills := make([]string, 0, len(skillSet))
-	for skill := range skillSet {
-		skills = append(skills, skill)
-	}
-	taskStatuses := make([]string, 0, len(taskStatusSet))
-	for status := range taskStatusSet {
-		taskStatuses = append(taskStatuses, status)
-	}
-	sort.Strings(skills)
-	sort.Strings(taskIDs)
-	sort.Strings(taskStatuses)
 
+	skills, taskIDs, taskStatuses := runFilterFacets(o)
 	aggUsage := models.AggregateUsageStats(perRunUsage)
 
 	// Digest.Usage is the run-level aggregate written after engine shutdown. It
