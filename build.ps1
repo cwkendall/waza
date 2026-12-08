@@ -29,14 +29,23 @@ if ($LASTEXITCODE -ne 0) {
 $BUILD_DATE = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
 $VERSION = $env:VERSION
 if (-not $VERSION) {
-    $description = git describe --tags --match 'v[0-9]*' --long --dirty 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        $description = $description -replace '^v', ''
+    # Windows PowerShell 5.1 turns redirected native stderr into a terminating
+    # error under 'Stop', so a tagless clone would never reach the fallback.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $description = git describe --tags --match 'v[0-9]*' --long --dirty 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $description = $description -replace '^v', ''
+        }
+        else {
+            $revision = git describe --always --dirty 2>$null
+            if ($LASTEXITCODE -ne 0) { $revision = "unknown" }
+            $description = "$((Get-Content -Raw version.txt).Trim())-$revision"
+        }
     }
-    else {
-        $revision = git describe --always --dirty 2>$null
-        if ($LASTEXITCODE -ne 0) { $revision = "unknown" }
-        $description = "$((Get-Content -Raw version.txt).Trim())-$revision"
+    finally {
+        $ErrorActionPreference = $previousErrorAction
     }
     $VERSION = "$description-dev"
 }
