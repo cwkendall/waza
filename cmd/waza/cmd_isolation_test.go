@@ -454,8 +454,12 @@ func TestIsolationPreflightProbesEvalSandboxPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, executionisolation.Admitted, report.Decision)
 	require.Equal(t, executionisolation.ProviderAvailable, nativeProviderReport(t, report).Status)
-	require.Len(t, runner.policies, 1, "the probe must run under the eval's policy")
-	require.Equal(t, []string{"~"}, runner.policies[0].ReadonlyPaths)
+	// The network probe also runs when the host has a reachable non-loopback
+	// address, so count no probes; each must run under the eval's policy.
+	require.NotEmpty(t, runner.policies)
+	for _, policy := range runner.policies {
+		require.Equal(t, []string{"~"}, policy.ReadonlyPaths, "every probe must run under the eval's policy")
+	}
 
 	// Without --eval no native policy is known, so the boundary is unavailable.
 	cmd = newRootCommand()
@@ -506,7 +510,10 @@ func TestRunAdmitsIsolationFromSelectedEvalSandboxes(t *testing.T) {
 		cmd.SetArgs([]string{"run", sandboxed, "--isolation-request", request(t, dir), "--isolation-report", reportPath, "--output", filepath.Join(dir, "results.json")})
 		require.ErrorIs(t, cmd.Execute(), errStop)
 		require.True(t, executed, "an admitted run proceeds to execution")
-		require.Len(t, runner.policies, 1)
+		require.NotEmpty(t, runner.policies)
+		for _, policy := range runner.policies {
+			require.True(t, policy.Enabled, "every probe must run under the eval's policy")
+		}
 		require.Contains(t, stderr.String(), "isolation: filesystem restricted (enforced by copilot-native-sandbox)")
 		data, err := os.ReadFile(reportPath)
 		require.NoError(t, err)
