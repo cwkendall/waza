@@ -224,7 +224,7 @@ func TestCopilotEngine_ResolveTrackedSandboxWorkspace_AcceptsEngineWorkspace(t *
 	engine := NewCopilotEngineBuilder("test", nil).Build()
 	t.Cleanup(func() { require.NoError(t, engine.Shutdown(context.Background())) })
 
-	workspaceDir, err := engine.setupWorkspace(context.Background(), nil, nil, true)
+	workspaceDir, _, err := engine.setupWorkspace(context.Background(), nil, nil, true)
 	require.NoError(t, err)
 
 	resolved, err := engine.resolveTrackedSandboxWorkspace(workspaceDir)

@@ -14,12 +14,7 @@
     {
       "file": ".github/scripts/ci_evidence_workflow_test.go",
       "function": "TestCIEvidenceWorkflowContracts",
-      "complexity": 31
-    },
-    {
-      "file": ".github/scripts/ci_evidence_workflow_test.go",
-      "function": "checkBrowserEvidence",
-      "complexity": 35
+      "complexity": 25
     },
     {
       "file": ".github/scripts/ci_evidence_workflow_test.go",
@@ -213,11 +208,6 @@
     },
     {
       "file": ".github/scripts/pr_completeness_test.go",
-      "function": "TestCompletenessControlsSelectedByGoLint",
-      "complexity": 24
-    },
-    {
-      "file": ".github/scripts/pr_completeness_test.go",
       "function": "TestCompletenessGoLintShellExecution",
       "complexity": 35
     },
@@ -340,11 +330,6 @@
       "file": ".github/scripts/release_assets_workflow_test.go",
       "function": "validateReleaseDashboardConsumer",
       "complexity": 16
-    },
-    {
-      "file": ".github/scripts/release_assets_workflow_test.go",
-      "function": "validateReleaseDashboardProducer",
-      "complexity": 17
     },
     {
       "file": ".github/scripts/release_builder_test.go",
@@ -2019,16 +2004,11 @@
     {
       "file": "internal/execution/copilot.go",
       "function": "(*CopilotEngine).execute",
-      "complexity": 136
+      "complexity": 137
     },
     {
       "file": "internal/execution/copilot.go",
       "function": "NewCopilotEngineBuilder",
-      "complexity": 16
-    },
-    {
-      "file": "internal/execution/copilot.go",
-      "function": "findSkillDefinitionWithReader",
       "complexity": 16
     },
     {
@@ -2165,11 +2145,6 @@
       "file": "internal/execution/usage_scope.go",
       "function": "EvaluationSessionStats",
       "complexity": 19
-    },
-    {
-      "file": "internal/execution/workspace_capture.go",
-      "function": "captureWorkspaceFilesWithLimits",
-      "complexity": 32
     },
     {
       "file": "internal/execution/workspace_capture.go",
@@ -2484,7 +2459,7 @@
     {
       "file": "internal/harbor/export.go",
       "function": "copySkills",
-      "complexity": 22
+      "complexity": 20
     },
     {
       "file": "internal/harbor/export.go",
@@ -2804,17 +2779,12 @@
     {
       "file": "internal/models/spec.go",
       "function": "(*EvalSpec).Validate",
-      "complexity": 31
+      "complexity": 29
     },
     {
       "file": "internal/models/spec.go",
       "function": "(*GraderConfig).Validate",
       "complexity": 38
-    },
-    {
-      "file": "internal/models/spec.go",
-      "function": "parseEvalSpec",
-      "complexity": 18
     },
     {
       "file": "internal/models/testcase.go",
@@ -2839,7 +2809,7 @@
     {
       "file": "internal/models/workspace_capture.go",
       "function": "ValidateWorkspaceCapture",
-      "complexity": 19
+      "complexity": 17
     },
     {
       "file": "internal/nativesnapshot/association_validation.go",
@@ -3174,22 +3144,17 @@
     {
       "file": "internal/orchestration/request_files.go",
       "function": "ValidateNativeSnapshotConfiguration",
-      "complexity": 56
+      "complexity": 54
     },
     {
       "file": "internal/orchestration/runner.go",
       "function": "(*EvalRunner).executeAttemptWithRequest",
-      "complexity": 101
+      "complexity": 94
     },
     {
       "file": "internal/orchestration/runner.go",
       "function": "(*EvalRunner).preparePairwiseTasksFor",
       "complexity": 18
-    },
-    {
-      "file": "internal/orchestration/runner.go",
-      "function": "(*EvalRunner).runTest",
-      "complexity": 19
     },
     {
       "file": "internal/orchestration/runner.go",

@@ -153,10 +153,13 @@ type CopilotEngine struct {
 	startErr     error
 	authComplete atomic.Bool
 
-	workspacesMu  sync.Mutex
-	workspaces    []string      // workspaces to clean up at Shutdown
-	gitResources  []GitResource // git resources to clean up before workspace removal
-	keepWorkspace bool          // when true, skip workspace cleanup on shutdown
+	workspacesMu      sync.Mutex
+	workspaces        []string      // workspaces to clean up at Shutdown
+	gitResources      []GitResource // git resources to clean up before workspace removal
+	stagingWorkspaces map[string]struct{}
+	shuttingDown      bool
+	keepWorkspace     bool // when true, skip workspace cleanup on shutdown
+	cloneGitResources func(context.Context, []models.GitResource, string) ([]GitResource, error)
 
 	// Persistent sessions stay bound to the client generation that created
 	// them, even if later new sessions refresh to a replacement shared client.
@@ -662,7 +665,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 
 	start := time.Now()
 
-	workspaceDir, err := e.requestWorkspace(ctx, req, sandbox)
+	workspaceDir, workspaceGitResources, err := e.workspaceForRequest(ctx, req, sandbox)
 	if err != nil {
 		return nil, err
 	}
@@ -670,6 +673,9 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	workingDir, err := ResolveWorkDir(workspaceDir, req.WorkDir)
 	if err != nil {
 		return nil, err
+	}
+	if response := e.precheckInitialWorkspace(ctx, req, workspaceDir, workspaceGitResources, modelID, start); response != nil {
+		return response, nil
 	}
 	commandMockSession, err := e.commandMockSession(workspaceDir, req)
 	if err != nil {
@@ -763,10 +769,12 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 
 		if err != nil {
 			if op := operationFrom(ctx); op != nil {
+				op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
 				op.report(StageExecute, CodeCreate, "")
 				return nil, op.err()
 			}
-			return nil, fmt.Errorf("failed to create session: %w", err)
+			return nil, fmt.Errorf("failed to create session: %w",
+				addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled()))
 		}
 	} else {
 		session, err = client.ResumeSessionWithOptions(ctx, req.SessionID, &copilot.ResumeSessionOptions{
@@ -804,10 +812,12 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 
 		if err != nil {
 			if op := operationFrom(ctx); op != nil {
+				op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
 				op.report(StageExecute, CodeResume, req.SessionID)
 				return nil, op.err()
 			}
-			return nil, fmt.Errorf("failed to resume session (%s): %w", req.SessionID, err)
+			return nil, fmt.Errorf("failed to resume session (%s): %w", req.SessionID,
+				addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled()))
 		}
 	}
 
@@ -985,6 +995,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	// session.shutdown events later during client.Stop(). The usage handler is
 	// stored in e.collectors so we can read final usage after shutdown.
 	var eventsMu sync.Mutex
+	var diagnosticEventMessage string
 	var responseEventID string
 	var responseEventSeen bool
 	turnEventsDrained := make(chan struct{})
@@ -1053,6 +1064,9 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 				}
 			}
 			if event.Type() == copilot.SessionEventTypeSessionError {
+				eventsMu.Lock()
+				diagnosticEventMessage, _ = copilotevents.Message(event)
+				eventsMu.Unlock()
 				operationFrom(ctx).report(StageExecute, CodeSend, sessionID)
 				sendDiagnostic.Store(true)
 				event.Data = &copilot.SessionErrorData{Message: (&DiagnosticError{Diagnostic: ExecutionDiagnostic{Stage: StageExecute, Code: CodeSend}}).Error()}
@@ -1215,6 +1229,11 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			// errors that are returned inline, as part of the conversation, also come back
 			// in the returned error. Rather than having one of those fun functions that returns
 			// both an error and a result, I'll just put the error message in the ExecutionResponse.
+			eventsMu.Lock()
+			eventMessage := eventsCollector.ErrorMessage()
+			diagnosticMessage := diagnosticEventMessage
+			eventsMu.Unlock()
+			err = e.annotateModelSendFailure(ctx, err, eventMessage, diagnosticMessage, modelID, sessionModel)
 			errMsg = err.Error()
 		}
 		if err != nil && e.diagnostics != nil {
@@ -1283,6 +1302,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		DurationMs:            duration.Milliseconds(),
 		ToolCalls:             toolCalls,
 		ErrorMsg:              errMsg,
+		ExecutionCause:        e.exposedExecutionCause(err),
 		Success:               err == nil && workspaceCaptureErr == nil,
 		ExecutionSucceeded:    err == nil,
 		WorkspaceDir:          workspaceDir,
@@ -1333,6 +1353,9 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 // error.
 func (e *CopilotEngine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
+		e.workspacesMu.Lock()
+		e.shuttingDown = true
+		e.workspacesMu.Unlock()
 		e.cancelPendingStartup()
 		if e.diagnostics != nil {
 			e.shutdownErr = e.shutdownDiagnostic(ctx)
@@ -1749,19 +1772,6 @@ func (e *CopilotEngine) requestSandbox(req *ExecutionRequest) (*models.SandboxCo
 	return &resolved, nil
 }
 
-// requestWorkspace reuses an existing workspace when WorkspaceDir is provided
-// (follow-up prompts), otherwise it creates a fresh one from the request
-// resources. A sandboxed request may only reuse a workspace this engine created.
-func (e *CopilotEngine) requestWorkspace(ctx context.Context, req *ExecutionRequest, sandbox *models.SandboxConfig) (string, error) {
-	if req.WorkspaceDir == "" {
-		return e.setupWorkspace(ctx, req.Resources, req.GitResources, sandbox != nil)
-	}
-	if sandbox != nil {
-		return e.resolveTrackedSandboxWorkspace(req.WorkspaceDir)
-	}
-	return req.WorkspaceDir, nil
-}
-
 // sessionSkillsAndSystemMessage resolves the session's skill directories,
 // unless skills are disabled, checks them against the sandbox policy, and
 // builds the appended system message.
@@ -1854,57 +1864,228 @@ func (e *CopilotEngine) resolveTrackedSandboxWorkspace(path string) (string, err
 	return "", fmt.Errorf("sandbox workspace %q was not created by this engine", canonicalPath)
 }
 
-func (e *CopilotEngine) setupWorkspace(ctx context.Context, resources []ResourceFile, gitResources []models.GitResource, sandboxed bool) (string, error) {
+// workspaceForRequest reuses an existing workspace when WorkspaceDir is
+// provided (follow-up prompts), otherwise it creates a fresh one from the
+// request resources. A sandboxed request may only reuse a workspace this engine
+// created.
+func (e *CopilotEngine) workspaceForRequest(ctx context.Context, req *ExecutionRequest, sandbox *models.SandboxConfig) (string, []GitResource, error) {
+	if req.WorkspaceDir != "" {
+		if sandbox != nil {
+			workspaceDir, err := e.resolveTrackedSandboxWorkspace(req.WorkspaceDir)
+			return workspaceDir, nil, err
+		}
+		return req.WorkspaceDir, nil, nil
+	}
+	return e.setupWorkspace(ctx, req.Resources, req.GitResources, sandbox != nil)
+}
+
+func (e *CopilotEngine) precheckInitialWorkspace(ctx context.Context, req *ExecutionRequest, workspaceDir string, resources []GitResource, modelID string, start time.Time) *ExecutionResponse {
+	if !req.WorkspaceCapturePrecheck || req.SkipWorkspaceCapture || req.SessionID != "" || req.WorkspaceDir != "" {
+		return nil
+	}
+	if captureErr := precheckWorkspaceFiles(workspaceDir, req.WorkspaceCapturePaths); captureErr != nil {
+		return e.precheckFailureResponse(ctx, workspaceDir, resources, modelID, start, captureErr)
+	}
+	return nil
+}
+
+func (e *CopilotEngine) setupWorkspace(ctx context.Context, resources []ResourceFile, gitResources []models.GitResource, sandboxed bool) (string, []GitResource, error) {
 	workspaceRoot := ""
 	if sandboxed {
 		cacheDir, err := os.UserCacheDir()
 		if err != nil {
-			return "", fmt.Errorf("failed to locate user cache for sandbox workspace: %w", err)
+			return "", nil, fmt.Errorf("failed to locate user cache for sandbox workspace: %w", err)
 		}
 		workspaceRoot = filepath.Join(cacheDir, "waza", "workspaces")
 		if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
-			return "", fmt.Errorf("failed to create sandbox workspace root: %w", err)
+			return "", nil, fmt.Errorf("failed to create sandbox workspace root: %w", err)
 		}
 	}
 
 	workspaceDir, err := os.MkdirTemp(workspaceRoot, "waza-*")
 
 	if err != nil {
-		return "", fmt.Errorf("failed to create temp workspace: %w", err)
+		return "", nil, fmt.Errorf("failed to create temp workspace: %w", err)
 	}
 	if sandboxed {
 		canonicalWorkspaceDir, resolveErr := canonicalSandboxPath(workspaceDir)
 		if resolveErr != nil {
 			_ = os.RemoveAll(workspaceDir)
-			return "", fmt.Errorf("failed to resolve sandbox workspace: %w", resolveErr)
+			return "", nil, fmt.Errorf("failed to resolve sandbox workspace: %w", resolveErr)
 		}
 		workspaceDir = canonicalWorkspaceDir
 	}
 
-	e.workspacesMu.Lock()
-	e.workspaces = append(e.workspaces, workspaceDir)
-	e.workspacesMu.Unlock()
+	if err := e.beginWorkspaceStaging(workspaceDir); err != nil {
+		return "", nil, errors.Join(err, e.cleanupStagedWorkspace(ctx, workspaceDir, nil))
+	}
 
 	// Write resource files to workspace
 	if err := setupWorkspaceResources(workspaceDir, resources); err != nil {
-		return "", fmt.Errorf("failed to setup resources at workspace %s: %w", workspaceDir, err)
+		setupErr := fmt.Errorf("failed to setup resources at workspace %s: %w", workspaceDir, err)
+		return "", nil, errors.Join(setupErr, e.abortWorkspaceStaging(ctx, workspaceDir, nil))
 	}
 
 	// Materialize git resources (e.g. worktrees) into the workspace.
 	// These must be cleaned up BEFORE the workspace directory is removed
 	// at shutdown so `git worktree remove` can update bookkeeping in the
 	// source repository's .git/worktrees/.
-	gitRes, err := CloneGitResources(ctx, gitResources, workspaceDir)
-	if err != nil {
-		return "", fmt.Errorf("failed to materialize git resources at workspace %s: %w", workspaceDir, err)
+	cloneResources := e.cloneGitResources
+	if cloneResources == nil {
+		cloneResources = CloneGitResources
 	}
-	if len(gitRes) > 0 {
-		e.workspacesMu.Lock()
-		e.gitResources = append(e.gitResources, gitRes...)
-		e.workspacesMu.Unlock()
+	gitRes, err := cloneResources(ctx, gitResources, workspaceDir)
+	if err != nil {
+		setupErr := fmt.Errorf("failed to materialize git resources at workspace %s: %w", workspaceDir, err)
+		return "", nil, errors.Join(setupErr, e.abortWorkspaceStaging(ctx, workspaceDir, nil))
+	}
+	if err := e.finishWorkspaceStaging(ctx, workspaceDir, gitRes); err != nil {
+		return "", nil, err
 	}
 
-	return workspaceDir, nil
+	return workspaceDir, gitRes, nil
+}
+
+var errEngineShutdownDuringWorkspaceStaging = errors.New("engine shut down during workspace staging")
+
+func (e *CopilotEngine) finishWorkspaceStaging(ctx context.Context, workspaceDir string, resources []GitResource) error {
+	e.workspacesMu.Lock()
+	_, stagingOwned := e.stagingWorkspaces[workspaceDir]
+	delete(e.stagingWorkspaces, workspaceDir)
+	shuttingDown := e.shuttingDown
+	if stagingOwned && !shuttingDown {
+		e.workspaces = append(e.workspaces, workspaceDir)
+		e.gitResources = append(e.gitResources, resources...)
+	}
+	e.workspacesMu.Unlock()
+
+	if !stagingOwned {
+		return fmt.Errorf("workspace %q is not staging-owned", workspaceDir)
+	}
+	if !shuttingDown {
+		return nil
+	}
+
+	shutdownErr := fmt.Errorf("%w at workspace %q", errEngineShutdownDuringWorkspaceStaging, workspaceDir)
+	cleanupErr := e.cleanupStagedWorkspace(ctx, workspaceDir, resources)
+	if cleanupErr != nil {
+		return errors.Join(shutdownErr, fmt.Errorf("clean staged workspace: %w", cleanupErr))
+	}
+	return shutdownErr
+}
+
+func (e *CopilotEngine) beginWorkspaceStaging(workspaceDir string) error {
+	e.workspacesMu.Lock()
+	defer e.workspacesMu.Unlock()
+	if e.shuttingDown {
+		return fmt.Errorf("%w at workspace %q", errEngineShutdownDuringWorkspaceStaging, workspaceDir)
+	}
+	if e.stagingWorkspaces == nil {
+		e.stagingWorkspaces = make(map[string]struct{})
+	}
+	e.stagingWorkspaces[workspaceDir] = struct{}{}
+	return nil
+}
+
+func (e *CopilotEngine) abortWorkspaceStaging(ctx context.Context, workspaceDir string, resources []GitResource) error {
+	e.workspacesMu.Lock()
+	_, stagingOwned := e.stagingWorkspaces[workspaceDir]
+	delete(e.stagingWorkspaces, workspaceDir)
+	e.workspacesMu.Unlock()
+	if !stagingOwned {
+		return fmt.Errorf("workspace %q is not staging-owned", workspaceDir)
+	}
+	return e.cleanupStagedWorkspace(ctx, workspaceDir, resources)
+}
+
+func (e *CopilotEngine) cleanupStagedWorkspace(ctx context.Context, workspaceDir string, resources []GitResource) error {
+	cleanupCtx, cancel := cleanupContext(ctx, 30*time.Second)
+	defer cancel()
+
+	var cleanupErr error
+	for _, resource := range resources {
+		if err := resource.Cleanup(cleanupCtx); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
+	}
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+	if e.keepWorkspace {
+		fmt.Fprintf(os.Stderr, "Workspace preserved: %s\n", workspaceDir)
+		return nil
+	}
+	return os.RemoveAll(workspaceDir)
+}
+
+func (e *CopilotEngine) precheckFailureResponse(ctx context.Context, workspaceDir string, resources []GitResource, modelID string, start time.Time, captureErr error) *ExecutionResponse {
+	response := &ExecutionResponse{
+		ModelID:                        modelID,
+		DurationMs:                     time.Since(start).Milliseconds(),
+		ErrorMsg:                       captureErr.Error(),
+		WorkspaceDir:                   workspaceDir,
+		WorkspaceCaptureError:          captureErr.Error(),
+		WorkspaceCaptureCause:          captureErr,
+		WorkspaceCapturePrecheckFailed: true,
+	}
+	if err := e.cleanupPrecheckWorkspace(ctx, workspaceDir, resources); err != nil {
+		if errors.Is(err, errPrecheckWorkspaceAlreadyClaimed) {
+			response.ErrorMsg += "; staged workspace cleanup was already claimed; see workspace_dir"
+		} else {
+			response.ErrorMsg += "; staged workspace cleanup failed; see workspace_dir"
+		}
+		response.AdditionalInfrastructureFailure = true
+	}
+	return response
+}
+
+var errPrecheckWorkspaceAlreadyClaimed = errors.New("staged workspace cleanup was already claimed")
+
+func (e *CopilotEngine) cleanupPrecheckWorkspace(ctx context.Context, workspaceDir string, resources []GitResource) error {
+	e.workspacesMu.Lock()
+	workspaceClaimed := false
+	for i, registered := range e.workspaces {
+		if registered == workspaceDir {
+			e.workspaces = append(e.workspaces[:i], e.workspaces[i+1:]...)
+			workspaceClaimed = true
+			break
+		}
+	}
+	claimedResources := make([]GitResource, 0, len(resources))
+	for _, resource := range resources {
+		for i, registered := range e.gitResources {
+			if registered == resource {
+				e.gitResources = append(e.gitResources[:i], e.gitResources[i+1:]...)
+				claimedResources = append(claimedResources, resource)
+				break
+			}
+		}
+	}
+	e.workspacesMu.Unlock()
+
+	cleanupCtx, cancel := cleanupContext(ctx, 30*time.Second)
+	defer cancel()
+	var cleanupErr error
+	for _, resource := range claimedResources {
+		if err := resource.Cleanup(cleanupCtx); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
+	}
+	if cleanupErr != nil {
+		if !workspaceClaimed {
+			return errors.Join(cleanupErr, errPrecheckWorkspaceAlreadyClaimed)
+		}
+		return cleanupErr
+	}
+	if !workspaceClaimed {
+		return errPrecheckWorkspaceAlreadyClaimed
+	}
+	if e.keepWorkspace {
+		fmt.Fprintf(os.Stderr, "Workspace preserved: %s\n", workspaceDir)
+	} else if err := os.RemoveAll(workspaceDir); err != nil {
+		return err
+	}
+	return nil
 }
 
 func joinStrings(parts []string) string {
@@ -2132,37 +2313,37 @@ func sessionSandboxConfiguration(workspaceDir string, readonlyDirs []string, con
 	}
 
 	return &rpc.SessionUpdateOptionsParams{
-			Permissions: &rpc.SessionUpdatePermissionOptions{
-				Sandbox: &rpc.SandboxConfig{
-					Enabled:                    true,
-					AddCurrentWorkingDirectory: copilot.Bool(false),
-					AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
-					Auth: &rpc.SandboxConfigAuth{
-						Gh:  copilot.Bool(config.GHAuth),
-						Git: copilot.Bool(config.GitAuth),
+		Permissions: &rpc.SessionUpdatePermissionOptions{
+			Sandbox: &rpc.SandboxConfig{
+				Enabled:                    true,
+				AddCurrentWorkingDirectory: copilot.Bool(false),
+				AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
+				Auth: &rpc.SandboxConfigAuth{
+					Gh:  copilot.Bool(config.GHAuth),
+					Git: copilot.Bool(config.GitAuth),
+				},
+				UserPolicy: &rpc.SandboxConfigUserPolicy{
+					Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
+						DeniedPaths:    deniedTempDirs,
+						ReadonlyPaths:  readonlyPaths,
+						ReadwritePaths: readwritePaths,
 					},
-					UserPolicy: &rpc.SandboxConfigUserPolicy{
-						Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
-							DeniedPaths:    deniedTempDirs,
-							ReadonlyPaths:  readonlyPaths,
-							ReadwritePaths: readwritePaths,
-						},
-						Network: &rpc.SandboxConfigUserPolicyNetwork{
-							AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
-							AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
-						},
-						Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
+					Network: &rpc.SandboxConfigUserPolicyNetwork{
+						AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
+						AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
 					},
+					Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
 				},
 			},
-		}, &rpc.PermissionsConfigureParams{
-			Paths: &rpc.PermissionPathsConfig{
-				AdditionalDirectories: additionalDirectories,
-				WorkspacePath:         &workspaceDir,
-				IncludeTempDirectory:  copilot.Bool(false),
-				Unrestricted:          copilot.Bool(false),
-			},
-		}, nil
+		},
+	}, &rpc.PermissionsConfigureParams{
+		Paths: &rpc.PermissionPathsConfig{
+			AdditionalDirectories: additionalDirectories,
+			WorkspacePath:         &workspaceDir,
+			IncludeTempDirectory:  copilot.Bool(false),
+			Unrestricted:          copilot.Bool(false),
+		},
+	}, nil
 }
 
 // streamingPtr converts the caller's bool Streaming field into the *bool the
@@ -2371,46 +2552,22 @@ func findSkillDefinitionWithReader(skillDirs []string, skillName string, logRaw 
 	if skillName == "" {
 		return nil, nil
 	}
-	for _, dir := range skillDirs {
-		// Check direct SKILL.md in this directory
+	var found *skillDefinition
+	err := skill.WalkDirectories(skillDirs, func(dir string, _ bool) (skill.WalkAction, error) {
 		sd, err := loadSkillDefinitionWithReader(dir, logRaw, reader, skillName)
 		if err != nil {
-			return nil, err
+			return skill.WalkStop, err
 		}
 		if sd != nil {
 			if strings.EqualFold(sd.Name, skillName) {
-				return sd, nil
+				found = sd
+				return skill.WalkStop, nil
 			}
-			if !skill.IsAgentFile(sd.Path) {
-				continue
-			}
+			return skill.AfterDefinition(sd.Path), nil
 		}
-
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			name := entry.Name()
-			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" {
-				continue
-			}
-			sd, err := loadSkillDefinitionWithReader(filepath.Join(dir, name), logRaw, reader, skillName)
-			if err != nil {
-				return nil, err
-			}
-			if sd != nil {
-				if strings.EqualFold(sd.Name, skillName) {
-					return sd, nil
-				}
-			}
-		}
-	}
-
-	return nil, nil
+		return skill.WalkContinue, nil
+	})
+	return found, err
 }
 
 // skillContextBlock prefixes the skill body with its absolute directory so

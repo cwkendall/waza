@@ -61,6 +61,15 @@ config:
       args: ["-y", "@azure/mcp", "server", "start"]
 ```
 
+These concrete model IDs are illustrative pins, not an account catalog. Fresh
+current-source Copilot project defaults use `auto`, a dynamic selector, not a
+fixed model or proof of a successful live run. For hosted Copilot, authenticate
+and check `waza models`, then choose a permitted ID with `--model MODEL_ID` or
+the eval's `config.model`. An explicit eval pin is not replaced by `.waza.yaml`
+`defaults.model`. Custom providers use their own IDs; do not assume `auto`
+identifies a provider deployment. A pin helps comparisons but does not
+guarantee identical output or continued access; real runs can incur usage costs.
+
 ### Native command sandbox
 
 Use a scenario eval (`schemaVersion: "2.0"`) and opt into Copilot CLI's native sandbox when an evaluation allows model-visible shell or file tools:
