@@ -488,28 +488,40 @@ precedence.
 
 ### Amp executor
 
-`executor: amp` runs each task as `amp -x <prompt> --stream-json --model <model>`
+`executor: amp` runs each task as `amp -x <prompt> --stream-json -m <model>`
 through the Amp CLI. Waza uses `AMP_CLI_PATH` when it is set and otherwise runs
 `amp` from `PATH`; the CLI must already be signed in.
 
-- `model` is required and is passed to `--model`. Waza never falls back to
+- `model` is required and is passed to `-m`. Waza never falls back to
   automatic model selection. `reasoning_effort` is passed to `--effort`.
 - Each task runs in a new temporary workspace outside any Git repository. For
-  assisted runs, Waza copies the target skill into `.agents/skills/<name>/` in
-  that workspace so Amp discovers it; baseline runs receive no skills. Copied
-  skill files are part of the captured workspace.
+  assisted runs, Waza copies the target skill and every `config.required_skills`
+  skill into `.agents/skills/<name>/` in that workspace so Amp discovers them;
+  baseline runs receive no skills. Copied skill files are part of the captured
+  workspace.
 - Amp has no system-prompt flag, so the injected skill body, trigger routing
   instruction and instruction files are placed before the task prompt.
 - A generated settings file rejects every MCP server, disables global and
   Claude Code skills, and disables tools that reach outside the workspace, such
-  as web search, subagents and other threads.
+  as web search, subagents and other threads. Each amp process gets an empty
+  `XDG_CONFIG_HOME` and no `AMP_TOOLBOX`, so the operator's own Amp config and
+  toolbox tools do not reach trials.
+- Scripted `follow_up_prompts` continue the same Amp thread with
+  `amp threads continue`; responders are rejected.
 - The final result, tool calls, token usage, thread ID and workspace files are
-  read from Amp's stream. Waza does not record a Copilot-style event transcript.
+  read from Amp's stream. Assistant messages and tool calls are recorded as
+  session events, so results carry a transcript and tool events.
+- Every trial thread is labeled `eval-trial`. Threads stay open between turns
+  and are archived after the trial's last turn, even when the trial was
+  canceled. A failed archive is retried once and otherwise logged; it does not
+  change the trial outcome.
+- On Unix, canceling or timing out a trial kills amp's whole process group. On
+  other platforms, cancellation kills only the amp process, so processes the
+  agent started can outlive the trial.
 
 The `amp` executor rejects Copilot-only features with an error: `prompt`
-graders and `judge_reasoning_effort`, follow-up prompts and responders,
-`mcp_servers` and MCP mocks, command mocks, `native_user_input` and `.agent.md`
-tool policies.
+graders and `judge_reasoning_effort`, responders, `mcp_servers` and MCP mocks,
+command mocks, `native_user_input` and `.agent.md` tool policies.
 
 ### Required-skill discovery
 

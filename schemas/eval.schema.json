@@ -293,7 +293,7 @@
             "mock",
             "harbor"
           ],
-          "description": "Execution engine: copilot-sdk for native evaluations, amp for native evaluations through the Amp CLI (single-turn tasks; requires an explicit model), mock for harness testing, harbor for optional container/cloud batch execution. Configure the Harbor agent and sandbox with waza run flags."
+          "description": "Execution engine: copilot-sdk for native evaluations, amp for native evaluations through the Amp CLI (scripted follow-up prompts but no responders; requires an explicit model), mock for harness testing, harbor for optional container/cloud batch execution. Configure the Harbor agent and sandbox with waza run flags."
         },
         "workspace_capture": {
           "type": "string",
