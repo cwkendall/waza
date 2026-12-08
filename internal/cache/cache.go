@@ -206,7 +206,7 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 	if err := writeInt(h, spec.Config.MaxAttempts); err != nil {
 		return "", err
 	}
-	if err := hashSandbox(h, spec.Config.Sandbox); err != nil {
+	if err := hashSandbox(h, spec.Config.Sandbox, spec.Config.RequiredSkills); err != nil {
 		return "", err
 	}
 	if err := writeBool(h, spec.Config.TriggerSkillRouting); err != nil {
@@ -297,10 +297,11 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// hashSandbox writes the resolved sandbox policy. Only an enabled sandbox
+// hashSandbox writes the resolved sandbox policy and the required skills,
+// which decide the skills a sandboxed session can see. Only an enabled sandbox
 // contributes to the key, so omitted and disabled blocks keep the keys
 // computed before sandboxing existed.
-func hashSandbox(h io.Writer, sandbox *models.SandboxConfig) error {
+func hashSandbox(h io.Writer, sandbox *models.SandboxConfig, requiredSkills []string) error {
 	if sandbox == nil || !sandbox.Enabled {
 		return nil
 	}
@@ -308,10 +309,13 @@ func hashSandbox(h io.Writer, sandbox *models.SandboxConfig) error {
 	if err != nil {
 		return fmt.Errorf("resolving sandbox configuration: %w", err)
 	}
-	if err := writeString(h, "native-sandbox-v1"); err != nil {
+	if err := writeString(h, "native-sandbox-v2"); err != nil {
 		return err
 	}
-	sandboxJSON, err := json.Marshal(resolved)
+	sandboxJSON, err := json.Marshal(struct {
+		Policy         any      `json:"policy"`
+		RequiredSkills []string `json:"required_skills"`
+	}{resolved, slices.Sorted(slices.Values(requiredSkills))})
 	if err != nil {
 		return fmt.Errorf("marshaling sandbox configuration: %w", err)
 	}

@@ -253,6 +253,28 @@ func TestCacheKey_DifferentSandboxConfigurationChangesKey(t *testing.T) {
 	assert.NotEqual(t, key1, key2)
 }
 
+func TestCacheKey_SandboxRequiredSkillsChangeKey(t *testing.T) {
+	task := &models.TestCase{TestID: "test", Stimulus: models.TaskStimulus{Message: "hello"}}
+	key := func(sandbox *models.SandboxConfig, required ...string) string {
+		t.Helper()
+		got, err := CacheKey(&models.EvalSpec{Config: models.Config{
+			EngineType:     "copilot-sdk",
+			ModelID:        "gpt-4o",
+			Sandbox:        sandbox,
+			RequiredSkills: required,
+		}}, task, "")
+		require.NoError(t, err)
+		return got
+	}
+	enabled := &models.SandboxConfig{Enabled: true}
+
+	assert.NotEqual(t, key(enabled, "alpha"), key(enabled, "alpha", "beta"),
+		"a sandboxed session sees only the required skills, so they must key the result")
+	assert.Equal(t, key(enabled, "beta", "alpha"), key(enabled, "alpha", "beta"))
+	assert.Equal(t, key(nil, "alpha"), key(nil, "alpha", "beta"),
+		"unsandboxed keys must stay unchanged")
+}
+
 func TestCacheKey_ResolvedSandboxEnvironmentChangesKey(t *testing.T) {
 	first := t.TempDir()
 	second := t.TempDir()
