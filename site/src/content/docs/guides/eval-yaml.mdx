@@ -513,8 +513,8 @@ through the Amp CLI. Waza uses `AMP_CLI_PATH` when it is set and otherwise runs
   session events, so results carry a transcript and tool events.
 - Every trial thread is labeled `eval-trial`. Threads stay open between turns
   and are archived after the trial's last turn, even when the trial was
-  canceled. A failed archive is retried once and otherwise logged; it does not
-  change the trial outcome.
+  canceled. A failed archive is retried once unless the trial has ended, and
+  otherwise logged; it does not change the trial outcome.
 - On Unix, canceling or timing out a trial kills amp's whole process group. On
   other platforms, cancellation kills only the amp process, so processes the
   agent started can outlive the trial.

@@ -705,17 +705,25 @@ const ampTrialLabel = "eval-trial"
 // archiveAmpThread archives one trial thread, retrying a failure once after a
 // short wait because archiving is idempotent. Best effort: a residual failure
 // is logged, leaves one unarchived thread and does not change any trial
-// outcome. It runs even when the trial was canceled, because killed trials
-// leave threads too.
+// outcome. The first attempt runs even when the trial was canceled, because
+// killed trials leave threads too; the retry is skipped once the trial ends.
 func archiveAmpThread(parent context.Context, cliPath, settingsPath, configHome, threadID string) {
 	stderr, err := runAmpArchive(parent, cliPath, settingsPath, configHome, threadID)
 	if err == nil {
 		return
 	}
-	slog.WarnContext(parent, "retrying amp trial thread archive", "at", time.Now().UTC().Format(time.RFC3339),
-		"thread", threadID, "delay", ampArchiveRetryDelay, "error", err, "stderr", stderr)
-	time.Sleep(ampArchiveRetryDelay)
-	if stderr, err := runAmpArchive(parent, cliPath, settingsPath, configHome, threadID); err != nil {
+	if parent.Err() == nil {
+		slog.WarnContext(parent, "retrying amp trial thread archive", "at", time.Now().UTC().Format(time.RFC3339),
+			"thread", threadID, "delay", ampArchiveRetryDelay, "error", err, "stderr", stderr)
+		timer := time.NewTimer(ampArchiveRetryDelay)
+		select {
+		case <-parent.Done():
+		case <-timer.C:
+			stderr, err = runAmpArchive(parent, cliPath, settingsPath, configHome, threadID)
+		}
+		timer.Stop()
+	}
+	if err != nil {
 		slog.WarnContext(parent, "failed to archive amp trial thread", "thread", threadID, "error", err, "stderr", stderr)
 	}
 }

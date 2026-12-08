@@ -761,3 +761,57 @@ func TestAmpEngine_FinishTrialRetriesFailedArchiveOnce(t *testing.T) {
 	assert.Contains(t, log.String(), "stderr=ECONNRESET")
 	assert.NotContains(t, log.String(), "failed to archive")
 }
+
+// archiveAttempts counts `amp threads archive` calls, failed ones included.
+func (f *fakeAmp) archiveAttempts() int {
+	raw, err := os.ReadFile(f.log + ".archive-attempts")
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(raw), "\n")
+}
+
+func TestAmpEngine_FinishTrialSkipsArchiveRetryAfterTrialEnded(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	fastAmpRetries(t)
+	ampArchiveRetryDelay = 20 * time.Second
+	t.Setenv("FAKE_AMP_ARCHIVE_FAILURES", "1")
+	log := captureSlog(t)
+	engine := startAmpEngine(t, "anthropic/m")
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now()
+	engine.FinishTrial(canceled, "T-success")
+	assert.Less(t, time.Since(start), 10*time.Second, "an ended trial does not wait for the retry")
+	assert.Equal(t, 1, fake.archiveAttempts(), "the first attempt still runs; the retry is skipped")
+	assert.NotContains(t, log.String(), "retrying amp trial thread archive")
+	assert.Contains(t, log.String(), "failed to archive amp trial thread")
+}
+
+func TestAmpEngine_FinishTrialArchiveRetryWaitYieldsToTrialEnd(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	fastAmpRetries(t)
+	ampArchiveRetryDelay = 20 * time.Second
+	t.Setenv("FAKE_AMP_ARCHIVE_FAILURES", "1")
+	log := &tailBuffer{limit: 1 << 20} // safe to read while the engine logs
+	oldLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLog) })
+	engine := startAmpEngine(t, "anthropic/m")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// End the trial once the first attempt has failed and the wait has begun.
+	go func() {
+		for ctx.Err() == nil && !strings.Contains(log.String(), "retrying amp trial thread archive") {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+
+	start := time.Now()
+	engine.FinishTrial(ctx, "T-success")
+	assert.Less(t, time.Since(start), 10*time.Second, "the retry wait yields to the trial ending")
+	assert.Equal(t, 1, fake.archiveAttempts(), "no retry runs after the trial ended")
+	assert.Contains(t, log.String(), "failed to archive amp trial thread")
+}
