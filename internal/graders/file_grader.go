@@ -62,22 +62,18 @@ func (fg *fileGrader) Grade(ctx context.Context, gradingContext *Context) (*mode
 		if err := fg.validateAllPaths(workspaceDir); err != nil {
 			return nil, err
 		}
-		var root *os.Root
-		if workspaceDir != "" {
-			var err error
-			root, err = os.OpenRoot(workspaceDir)
-			if err != nil {
-				return nil, fmt.Errorf("opening workspace for file grading: %w", err)
-			}
-			defer func() {
-				if err := root.Close(); err != nil {
-					slog.WarnContext(ctx, "closing file grader workspace", "path", workspaceDir, "error", err)
-				}
-			}()
+		root, err := os.OpenRoot(workspaceDir)
+		if err != nil {
+			return nil, fmt.Errorf("opening workspace for file grading: %w", err)
 		}
+		defer func() {
+			if err := root.Close(); err != nil {
+				slog.WarnContext(ctx, "closing file grader workspace", "path", workspaceDir, "error", err)
+			}
+		}()
 
-		failures = append(failures, fg.checkMustExist(root, gradingContext.WorkspaceFiles)...)
-		failures = append(failures, fg.checkMustNotExist(root, gradingContext.WorkspaceFiles)...)
+		failures = append(failures, fg.checkMustExist(root)...)
+		failures = append(failures, fg.checkMustNotExist(root)...)
 		failures = append(failures, fg.checkContentPatterns(root, gradingContext.WorkspaceFiles)...)
 
 		return fg.buildResult(failures, workspaceDir), nil
@@ -85,15 +81,9 @@ func (fg *fileGrader) Grade(ctx context.Context, gradingContext *Context) (*mode
 }
 
 // checkMustExist verifies that all required files are present in the workspace.
-func (fg *fileGrader) checkMustExist(root *os.Root, workspaceFiles map[string][]byte) []string {
+func (fg *fileGrader) checkMustExist(root *os.Root) []string {
 	var failures []string
 	for _, relPath := range fg.mustExist {
-		if root == nil {
-			if _, exists := workspaceFiles[workspaceFileKey(relPath)]; !exists {
-				failures = append(failures, fmt.Sprintf("File must exist but not found: %s", relPath))
-			}
-			continue
-		}
 		if _, err := root.Stat(relPath); err != nil {
 			if os.IsNotExist(err) {
 				failures = append(failures, fmt.Sprintf("File must exist but not found: %s", relPath))
@@ -106,15 +96,9 @@ func (fg *fileGrader) checkMustExist(root *os.Root, workspaceFiles map[string][]
 }
 
 // checkMustNotExist verifies that forbidden files are absent from the workspace.
-func (fg *fileGrader) checkMustNotExist(root *os.Root, workspaceFiles map[string][]byte) []string {
+func (fg *fileGrader) checkMustNotExist(root *os.Root) []string {
 	var failures []string
 	for _, relPath := range fg.mustNotExist {
-		if root == nil {
-			if _, exists := workspaceFiles[workspaceFileKey(relPath)]; exists {
-				failures = append(failures, fmt.Sprintf("File must not exist but found: %s", relPath))
-			}
-			continue
-		}
 		if _, err := root.Stat(relPath); err == nil {
 			failures = append(failures, fmt.Sprintf("File must not exist but found: %s", relPath))
 		} else if !os.IsNotExist(err) {
