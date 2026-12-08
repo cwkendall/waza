@@ -22,14 +22,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the isolation preflight after loading its selected evals. See
   [Execution isolation](docs/EXECUTION_ISOLATION.md).
 
-## [0.42.3] - Unreleased
+## [0.42.4] - 2026-12-08
 
-Prepared release metadata only; v0.42.3 is not yet qualified, tagged or
-published. This entry describes changes merged to `main` since published
-v0.42.2 (`0d704971cf3eb0bd9d9092bf1f5067dbc4b9ca3f`) through
-`47331b5bab869f049fc063dee18dfa5ab907f197` (#1240). The final source frontier, release date and
-qualification/publication evidence will be recorded after release. Release
-tracking remains in [#1198](https://github.com/microsoft/waza/issues/1198).
+**Waza v0.42.4 hotfix.** This entry covers changes merged to `main` since
+published v0.42.3 (`06377349c31c24f57139887308a288158eb309c9`) through
+`b93c19bda50a830d083c91284d41ff56272b1ff0` (#1260), plus this release-metadata
+commit. Qualification and publication evidence will be recorded after release.
+Release tracking is [#1255](https://github.com/microsoft/waza/issues/1255).
+
+### Fixed
+
+- `waza dev --copilot` now defaults to `auto` instead of the retired
+  `claude-sonnet-4-20250514`, and leaves the model unset for a custom provider
+  (#1251).
+- `waza adversarial` now resolves models in this order: explicit `--model`,
+  explicit project `defaults.model`, hosted Copilot `auto`; with a custom
+  provider and no configured model, the synthesized spec leaves the model
+  unset. This carries forward the external contribution in #1242 while
+  preserving provider-aware defaults. Shipped examples, schemas and active
+  documentation no longer recommend the retired model, and an executable guard
+  retains only intentional changelog-history and pricing-test references
+  (release tracking: [#1255](https://github.com/microsoft/waza/issues/1255)).
+
+### Compatibility
+
+- No schema version, telemetry counter or usage-accounting contract changed.
+  Saved adversarial evidence now records the resolved requested model instead
+  of the retired hard-coded value; custom-provider runs may record no requested
+  model. Live SDK-observed model evidence remains unchanged.
+
+## [0.42.3] - 2026-12-08
+
+Published December 8, 2026 from qualified tag commit `06377349c31c24f57139887308a288158eb309c9`.
+Candidate qualification run [47938054774](https://github.com/microsoft/waza/actions/runs/47938054774)
+succeeded. An earlier attempt,
+[run 47929825924](https://github.com/microsoft/waza/actions/runs/47929825924),
+failed only at the offline attestation trusted-root pin check because GitHub's
+Sigstore trusted root had rotated, adding a Fulcio CA and TSA that chain to the
+same root without removing entries; the pinned root was refreshed after review,
+and the check was not weakened. Tag-triggered publication run
+[47946632775](https://github.com/microsoft/waza/actions/runs/47946632775)
+qualified the tag again and succeeded on its first attempt, publishing the
+standalone release, runner image and azd extension.
+[Release-sync PR #1249](https://github.com/microsoft/waza/pull/1249) carried the
+verified generated `registry.json` update; after a follow-up commit aligned the
+registry guidance and release tests, it was squash-merged to `main` as
+[`df8f5a0a`](https://github.com/microsoft/waza/commit/df8f5a0a63275a5794c4500926045d59e6e3080f).
+Pages [run 47955800122](https://github.com/microsoft/waza/actions/runs/47955800122)
+deployed the site from the tagged source. Report-only native smoke of the
+published bytes passed for all six standalone CLI platforms and for the azd
+extension on linux/amd64, darwin/arm64 and windows/amd64; it does not establish
+execution for extension platforms that were not smoked.
+This entry covers changes merged to `main` since published v0.42.2
+(`0d704971cf3eb0bd9d9092bf1f5067dbc4b9ca3f`) through the release-metadata
+commit `06377349c31c24f57139887308a288158eb309c9` (#1247). See the
+[release article](site/src/content/docs/releases/v0-42-3.mdx) and
+[download reference](site/src/content/docs/reference/releases.mdx) for scope,
+registry status and verification caveats. Standalone publication does not
+itself establish native execution, authenticated validation, azd extension
+publication or registry synchronization. The published v0.42.3 binaries have no
+recorded authenticated evaluation. Release tracking remains in
+[#1198](https://github.com/microsoft/waza/issues/1198).
 
 ### Added
 
@@ -1609,7 +1662,8 @@ pip install waza
 - YAML escaping for regex patterns with backslashes
 - Progress bar now shows 100% on completion
 
-[Unreleased]: https://github.com/microsoft/waza/compare/v0.42.3...HEAD
+[Unreleased]: https://github.com/microsoft/waza/compare/v0.42.4...HEAD
+[0.42.4]: https://github.com/microsoft/waza/compare/v0.42.3...v0.42.4
 [0.42.3]: https://github.com/microsoft/waza/compare/v0.42.2...v0.42.3
 [0.42.2]: https://github.com/microsoft/waza/compare/v0.42.1...v0.42.2
 [0.42.1]: https://github.com/microsoft/waza/compare/v0.42.0...v0.42.1
