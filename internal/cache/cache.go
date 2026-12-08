@@ -216,13 +216,9 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 		}
 	}
 
-	// Include skill paths (critical for baseline A/B: with-skills vs without-skills
-	// must produce different cache keys)
-	skillsJSON, err := json.Marshal(spec.Config.SkillPaths)
-	if err != nil {
-		return "", fmt.Errorf("marshaling skill paths: %w", err)
-	}
-	if _, err := h.Write(skillsJSON); err != nil {
+	// Include skill selection (critical for baseline A/B: with-skills vs
+	// without-skills must produce different cache keys)
+	if err := hashSkillSelection(h, &spec.Config); err != nil {
 		return "", err
 	}
 
@@ -307,6 +303,30 @@ func CacheKeyWithInputs(spec *models.EvalSpec, task *models.TestCase, fixtureDir
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// hashSkillSelection writes the configured skill paths and, for the amp
+// engine, the required skills it stages into the trial workspace. Earlier amp
+// keys omitted required skills, so the salt invalidates them.
+func hashSkillSelection(h io.Writer, cfg *models.Config) error {
+	if cfg.EngineType == "amp" {
+		if err := writeString(h, "amp-required-skills-v1"); err != nil {
+			return err
+		}
+		requiredJSON, err := json.Marshal(slices.Sorted(slices.Values(cfg.RequiredSkills)))
+		if err != nil {
+			return fmt.Errorf("marshaling required skills: %w", err)
+		}
+		if _, err := h.Write(requiredJSON); err != nil {
+			return err
+		}
+	}
+	skillsJSON, err := json.Marshal(cfg.SkillPaths)
+	if err != nil {
+		return fmt.Errorf("marshaling skill paths: %w", err)
+	}
+	_, err = h.Write(skillsJSON)
+	return err
 }
 
 func hashConsumedInputs(h io.Writer, inputs *ConsumedInputs) error {
