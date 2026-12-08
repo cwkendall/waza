@@ -476,6 +476,38 @@ func TestAmpEngine_FixtureSkillCopyFailsBeforeLaunch(t *testing.T) {
 	}
 }
 
+func TestAmpEngine_ResultUsageTakesPrecedence(t *testing.T) {
+	// Usage on the result line replaces the assistant sum; the turn count stays.
+	stream := strings.Replace(ampSuccessStream, `"result":"DONE",`,
+		`"result":"DONE","usage":{"input_tokens":40,"cache_creation_input_tokens":200,"cache_read_input_tokens":500,"output_tokens":60},`, 1)
+	require.NotEqual(t, ampSuccessStream, stream, "the result line gained usage")
+	newFakeAmp(t, "success", stream)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	require.True(t, resp.Success, resp.ErrorMsg)
+	want := models.UsageStats{Turns: 4, InputTokens: 40, OutputTokens: 60, CacheReadTokens: 500, CacheWriteTokens: 200}
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, want, *resp.Usage)
+	require.NotNil(t, engine.SessionUsage("T-success"))
+	assert.Equal(t, want, *engine.SessionUsage("T-success"))
+}
+
+func TestAmpEngine_FailedResultUsageIsRecorded(t *testing.T) {
+	stream := strings.Replace(ampFailureStream, `"num_turns":0,`,
+		`"num_turns":1,"usage":{"input_tokens":7,"output_tokens":3},`, 1)
+	require.NotEqual(t, ampFailureStream, stream, "the result line gained usage")
+	newFakeAmp(t, "fail", stream)
+	engine := startAmpEngine(t, "anthropic/m")
+
+	resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+	require.NoError(t, err)
+	assert.False(t, resp.Success)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, models.UsageStats{Turns: 1, InputTokens: 7, OutputTokens: 3}, *resp.Usage)
+}
+
 func TestAmpEngine_IsErrorResultWithExitOne(t *testing.T) {
 	newFakeAmp(t, "fail", ampFailureStream)
 	engine := startAmpEngine(t, "anthropic/m")

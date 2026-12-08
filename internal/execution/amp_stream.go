@@ -33,7 +33,9 @@ type ampStreamResult struct {
 	// Events mirrors assistant text and tool calls as SDK session events, so
 	// results carry the same transcript and tool_events as Copilot runs.
 	Events []copilot.SessionEvent
-	// Usage is nil when no assistant usage and no result turn count was observed.
+	// Usage is nil when no usage and no result turn count was observed. Token
+	// counts come from the result line's usage when present, otherwise from
+	// the sum of assistant usage.
 	Usage *models.UsageStats
 }
 
@@ -55,6 +57,7 @@ type ampStreamLine struct {
 	Error     *string     `json:"error"` // reason on a failed result line
 	IsError   bool        `json:"is_error"`
 	NumTurns  *int        `json:"num_turns"`
+	Usage     *ampUsage   `json:"usage"` // run totals on a result line
 	Duration  *int64      `json:"duration_ms"`
 }
 
@@ -239,6 +242,15 @@ func applyAmpResult(line *ampStreamLine, result *ampStreamResult, usage **models
 			*usage = &models.UsageStats{}
 		}
 		(*usage).Turns = *line.NumTurns
+	}
+	if u := line.Usage; u != nil {
+		if *usage == nil {
+			*usage = &models.UsageStats{}
+		}
+		(*usage).InputTokens = u.InputTokens
+		(*usage).OutputTokens = u.OutputTokens
+		(*usage).CacheReadTokens = u.CacheReadInputTokens
+		(*usage).CacheWriteTokens = u.CacheCreationInputTokens
 	}
 }
 
