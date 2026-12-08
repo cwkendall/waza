@@ -1733,6 +1733,7 @@ The dashboard displays evaluation results with:
 - Score distributions across trials
 - Model comparisons
 - Aggregated metrics and trends
+- Run filters on the Eval Runs and Trends views (skill, eval, task, task status, engine, model, and date range); KPI cards and CSV export follow the active filters
 
 **Dashboard lab (experimental):**
 ```bash
