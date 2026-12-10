@@ -20,7 +20,7 @@ func TestLocalWebDependencyPreparation(t *testing.T) {
 		}
 	}
 	root := t.TempDir()
-	for _, dir := range []string{"web", "tools"} {
+	for _, dir := range []string{"web", "tools", "scripts"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -31,7 +31,7 @@ func TestLocalWebDependencyPreparation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"Makefile", "build.sh"} {
+	for _, name := range []string{"Makefile", "build.sh", "scripts/dev-version.sh", "version.txt"} {
 		source, err := os.ReadFile(filepath.Join("..", "..", name))
 		if err != nil {
 			t.Fatal(err)

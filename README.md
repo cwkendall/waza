@@ -160,10 +160,14 @@ make build VERSION=0.42.4
 The `v0.42.4` tag carries `0.42.4` in `version.txt` and `extension.yaml`,
 unlike the historical v0.40.1 tags. The previous verified `v0.41.0` tag resolves
 to `d537bf00d4d442a1935ceba2fbc664b9ccb497b2`.
-`make build` defaults to `VERSION=0.0.0-dev`, so pass `VERSION=0.42.4` explicitly
-when building this tag. Official release builds inject the version from the
-tag with linker flags. A locally stamped binary is not a verified release asset,
-and does not prove extension registry synchronization.
+Source builds (`make build`, `make install`, `build.sh` and `build.ps1`) default to
+the upstream `v*` tag, commit distance/hash and dirty state with a `-dev` suffix,
+for example `0.42.4-26-g21df0e99-dirty-dev`. Without tags they use `version.txt`
+and the Git revision; without Git the revision is `unknown`. An explicit `VERSION`
+is used unchanged, so pass `VERSION=0.42.4` when building this tag. Official
+release builds inject the version from the tag with linker flags. A locally
+stamped binary is not a verified release asset, and does not prove extension
+registry synchronization.
 
 Waza bundles the GitHub Copilot CLI used by the `copilot-sdk` executor and extracts it and its runtime assets to a versioned directory in the local user cache on first use (or under `COPILOT_HOME/cache` when set). Set `COPILOT_CLI_PATH` only when you need to force a specific Copilot CLI binary. Installation failures are reported without falling back to a CLI on `PATH`; set `COPILOT_CLI_INSTALL_VERBOSE=1` for installation diagnostics.
 
