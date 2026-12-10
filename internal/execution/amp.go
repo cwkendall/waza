@@ -242,12 +242,18 @@ func (e *AmpEngine) ampWorkspace(ctx context.Context, req *ExecutionRequest) (wo
 			return "", "", err
 		}
 	}
-	if repo, ok := enclosingGitRepository(workspaceDir); ok {
-		return "", "", fmt.Errorf("amp workspace %s is inside Git repository %s; amp runs must start outside any repository", workspaceDir, repo)
-	}
 	workingDir, err = ResolveWorkDir(workspaceDir, req.WorkDir)
 	if err != nil {
 		return "", "", err
+	}
+	// Check where amp actually starts: a workdir can be a repository inside
+	// the workspace, or a symlink to one.
+	startDir := workingDir
+	if resolved, err := filepath.EvalSymlinks(workingDir); err == nil {
+		startDir = resolved
+	}
+	if repo, ok := enclosingGitRepository(startDir); ok {
+		return "", "", fmt.Errorf("amp start directory %s is inside Git repository %s; amp runs must start outside any repository", workingDir, repo)
 	}
 	return workspaceDir, workingDir, nil
 }

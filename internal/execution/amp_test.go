@@ -608,6 +608,17 @@ func TestAmpEngine_RefusesWorkspaceInsideGitRepository(t *testing.T) {
 	assert.False(t, fake.invoked())
 }
 
+func TestAmpEngine_RefusesWorkDirInsideGitRepository(t *testing.T) {
+	fake := newFakeAmp(t, "success", ampSuccessStream)
+	engine := startAmpEngine(t, "anthropic/m")
+	workspace := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(workspace, "project", ".git"), 0o755))
+
+	_, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x", WorkspaceDir: workspace, WorkDir: "project/src"})
+	require.ErrorContains(t, err, "inside Git repository")
+	assert.False(t, fake.invoked())
+}
+
 func TestAmpEngine_FirstEventTimeout(t *testing.T) {
 	newFakeAmp(t, "silent", "")
 	engine := startAmpEngine(t, "anthropic/m")
