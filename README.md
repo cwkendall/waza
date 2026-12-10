@@ -314,10 +314,16 @@ the absence of transient edits or external side effects.
 
 For optional containerized execution, see the
 [Harbor integration guide](https://microsoft.github.io/waza/guides/harbor/).
+To run tasks through a signed-in Amp CLI instead, set `config.executor: amp`
+or pass `--engine amp` with an explicit model; see the
+[Amp executor](https://microsoft.github.io/waza/guides/eval-yaml/#amp-executor).
 
 ```bash
 # Build
 make build
+
+# Run through the Amp CLI (signed in; explicit model required)
+waza run eval.yaml --engine amp --model <model> -o results.json
 
 # Run through optional Harbor (install: uv tool install harbor; Docker required)
 # Windows/macOS: also pass --verifier-binary <static-Linux-waza-from-this-revision>
@@ -1006,7 +1012,7 @@ Run an evaluation benchmark from a spec file.
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--context-dir <dir>` | | Fixture directory (default: `./fixtures` relative to spec) |
-| `--engine <name>` | | Override executor: `copilot-sdk`, `mock`, or `harbor` |
+| `--engine <name>` | | Override executor: `copilot-sdk`, `amp`, `mock`, or `harbor` |
 | `--output <file>` | `-o` | Save results to JSON |
 | `--output-dir <dir>` | | Directory for structured output; each run creates a UTC-timestamped subdirectory of `<dir>`. Mutually exclusive with `--output`. |
 | `--verbose` | `-v` | Detailed progress output |

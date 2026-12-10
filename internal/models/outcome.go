@@ -401,6 +401,9 @@ type SessionDigest struct {
 	Errors        []string    `json:"errors"`
 	Usage         *UsageStats `json:"usage,omitempty"`
 	SessionID     string      `json:"session_id,omitempty"`
+	// StartRetries counts relaunches of the session's first turn after the
+	// executor failed before any session existed. Omitted when zero.
+	StartRetries int `json:"start_retries,omitempty"`
 
 	// ToolPolicyMode is the effective .agent.md `tools:` runtime policy
 	// applied to this session: "unrestricted", "deny_all", or "allow_list".

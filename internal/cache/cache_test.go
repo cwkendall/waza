@@ -985,3 +985,29 @@ func TestCache_ConcurrentOperations(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestCacheKey_AmpRequiredSkillsChangeKey(t *testing.T) {
+	spec := func(engine string, required ...string) *models.EvalSpec {
+		return &models.EvalSpec{SpecIdentity: models.SpecIdentity{Name: "test"}, SkillName: "skill", Config: models.Config{
+			ModelID: "anthropic/m", EngineType: engine, TimeoutSec: 300, RequiredSkills: required,
+		}}
+	}
+	task := &models.TestCase{TestID: "test-1", Stimulus: models.TaskStimulus{Message: "Test"}}
+	key := func(s *models.EvalSpec) string {
+		k, err := CacheKey(s, task, "")
+		require.NoError(t, err)
+		return k
+	}
+
+	author := key(spec("amp", "author"))
+	assert.NotEqual(t, author, key(spec("amp", "author", "reviewer")), "an added required skill is staged, so the key changes")
+	assert.NotEqual(t, author, key(spec("amp")), "no required skills differs from one")
+	assert.Equal(t, key(spec("amp", "author", "reviewer")), key(spec("amp", "reviewer", "author")), "order does not change what is staged")
+
+	unsorted := spec("amp", "reviewer", "author")
+	key(unsorted)
+	assert.Equal(t, []string{"reviewer", "author"}, unsorted.Config.RequiredSkills, "the caller's slice is not reordered")
+
+	assert.Equal(t, key(spec("copilot-sdk", "author")), key(spec("copilot-sdk", "author", "reviewer")),
+		"copilot-sdk keys are unchanged; that engine does not stage required skills")
+}
