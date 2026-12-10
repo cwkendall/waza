@@ -110,7 +110,8 @@ func TestParseAmpStream_AcceptsCRLFAndMissingFinalNewline(t *testing.T) {
 
 // fakeAmpScript records its argv (NUL separated), working directory and child
 // PID next to FAKE_AMP_LOG, then behaves according to FAKE_AMP_MODE. Its first
-// FAKE_AMP_RESETS launches fail with ECONNRESET before writing any line. When
+// FAKE_AMP_RESETS launches fail before writing any line, with ECONNRESET or
+// FAKE_AMP_RESET_MESSAGE on stderr. When
 // FAKE_AMP_TMP_ROOT is set, archives refuse any cwd not below it.
 const fakeAmpScript = `#!/bin/sh
 log="$FAKE_AMP_LOG"
@@ -132,7 +133,7 @@ case " $* " in
 esac
 echo x >> "$log.launches"
 if [ "$(wc -l < "$log.launches")" -le "${FAKE_AMP_RESETS:-0}" ]; then
-  echo "Error: TypeError: ECONNRESET: The socket connection was closed unexpectedly." >&2; exit 1
+  echo "${FAKE_AMP_RESET_MESSAGE:-Error: TypeError: ECONNRESET: The socket connection was closed unexpectedly.}" >&2; exit 1
 fi
 pwd -P > "$log.cwd"
 printf '%s' "$XDG_CONFIG_HOME" > "$log.xdg"
@@ -757,6 +758,39 @@ func TestAmpEngine_NoStartRetryOnceASessionExisted(t *testing.T) {
 		assert.Equal(t, 0, resp.StartRetries)
 		assert.Equal(t, 1, fake.launches(), "a turn that continues a thread is never relaunched")
 	})
+}
+
+func TestAmpEngine_StartRetryOnlyForNetworkErrors(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		retried bool
+	}{
+		{"Error: getaddrinfo EAI_AGAIN ampcode.com", true},
+		{"Error: fetch failed: connect ECONNREFUSED 127.0.0.1:443", true},
+		{"Error: Not logged in. Run `amp login` first.", false},
+		{"error: unknown option '--effort'", false},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			fake := newFakeAmp(t, "success", ampSuccessStream)
+			fastAmpRetries(t)
+			t.Setenv("FAKE_AMP_RESETS", "1")
+			t.Setenv("FAKE_AMP_RESET_MESSAGE", tc.message)
+			engine := startAmpEngine(t, "anthropic/m")
+
+			resp, err := engine.Execute(context.Background(), &ExecutionRequest{Message: "x"})
+			require.NoError(t, err)
+			if tc.retried {
+				assert.True(t, resp.Success, resp.ErrorMsg)
+				assert.Equal(t, 1, resp.StartRetries)
+				assert.Equal(t, 2, fake.launches())
+				return
+			}
+			assert.False(t, resp.ExecutionSucceeded)
+			assert.Contains(t, resp.ErrorMsg, tc.message)
+			assert.Equal(t, 0, resp.StartRetries)
+			assert.Equal(t, 1, fake.launches(), "a start failure that is not a network error fails at once")
+		})
+	}
 }
 
 func TestAmpEngine_StartRetriesExhaustedIsEngineError(t *testing.T) {

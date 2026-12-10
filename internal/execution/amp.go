@@ -40,10 +40,23 @@ var errAmpFirstEventTimeout = errors.New("no amp init event within first-event t
 const ampStderrTailBytes = 2048
 
 // ampStartRetryDelays are the waits before each retry of a run whose amp
-// process failed before any thread existed. Together (about 14 minutes) they
-// ride out a transport outage of 10 to 20 minutes, such as bursts of
-// ECONNRESET. Tune the schedule here; its length is the retry count.
+// process failed with a network error before any thread existed. Together
+// (about 14 minutes) they ride out a transport outage of 10 to 20 minutes,
+// such as bursts of ECONNRESET. Tune the schedule here; its length is the
+// retry count.
 var ampStartRetryDelays = []time.Duration{15 * time.Second, 60 * time.Second, 180 * time.Second, 300 * time.Second, 300 * time.Second}
+
+// ampTransientStartErrors are lowercase stderr fragments that mark an amp
+// start failure as a network or transient connection error. Any other start
+// failure, such as a bad flag or missing credentials, is not retried.
+var ampTransientStartErrors = []string{
+	"econnreset", "econnrefused", "econnaborted", "etimedout", "eai_again",
+	"enotfound", "enetunreach", "ehostunreach", "epipe",
+	"socket hang up", "socket connection was closed", "connection reset",
+	"connection refused", "connection closed", "network", "fetch failed",
+	"timed out", "temporarily unavailable", "service unavailable",
+	"bad gateway", "gateway timeout",
+}
 
 // ampArchiveRetryDelay is the wait before the single retry of a failed archive.
 var ampArchiveRetryDelay = 5 * time.Second
@@ -331,10 +344,11 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, wor
 
 // runAmpWithStartRetries runs amp and returns the run, its error message ("" on
 // success) and how many start retries it took. Only a first turn that failed
-// before any thread existed is retried: nothing was submitted to a model. A
-// turn that continues a thread, or that produced a thread ID, any event or any
-// usage, is never retried. The last failure is returned when retries run out
-// or the trial context ends during a wait.
+// with a network error before any thread existed is retried: nothing was
+// submitted to a model. A turn that continues a thread, that produced a
+// thread ID, any event or any usage, or that failed for any other reason, is
+// never retried. The last failure is returned when retries run out or the
+// trial context ends during a wait.
 func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string) (*ampRun, string, int, error) {
 	for retries := 0; ; retries++ {
 		run, err := runAmp(ctx, req, cliPath, configHome, workingDir, args)
@@ -342,7 +356,7 @@ func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath,
 			return nil, "", retries, err
 		}
 		errMsg := ampRunErrorMessage(ctx, req, run)
-		if errMsg == "" || req.SessionID != "" || retries == len(ampStartRetryDelays) || !ampFailedBeforeSession(run) {
+		if errMsg == "" || req.SessionID != "" || retries == len(ampStartRetryDelays) || !ampTransientStartFailure(run) {
 			return run, errMsg, retries, nil
 		}
 		delay := ampStartRetryDelays[retries]
@@ -363,6 +377,21 @@ func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath,
 // before writing a single stream line: no thread ID, no event and no usage.
 func ampFailedBeforeSession(run *ampRun) bool {
 	return run.waitErr != nil && run.parseErr == nil && run.cause == nil && run.stream.Lines == 0
+}
+
+// ampTransientStartFailure reports whether amp failed before any session
+// existed with stderr that names a network or transient connection error.
+func ampTransientStartFailure(run *ampRun) bool {
+	if !ampFailedBeforeSession(run) {
+		return false
+	}
+	stderr := strings.ToLower(run.stderr.String())
+	for _, fragment := range ampTransientStartErrors {
+		if strings.Contains(stderr, fragment) {
+			return true
+		}
+	}
+	return false
 }
 
 // ampProgressCallbacks disarms the first-event watchdog on init and reports

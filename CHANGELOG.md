@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   follow-up turns in the same thread. Trials run outside the operator's Amp
   configuration with only the target and required skills staged, threads are
   labeled and archived when each trial ends, and a first turn that fails
-  before any thread exists is retried (`start_retries` in results). The
-  executor rejects prompt graders, MCP servers, mocks, responders and
-  `.agent.md` tool policies.
+  with a network error before any thread exists is retried (`start_retries`
+  in results). The executor rejects prompt graders, MCP servers, mocks,
+  responders and `.agent.md` tool policies.
 
 ## [0.42.4] - 2026-12-08
 
