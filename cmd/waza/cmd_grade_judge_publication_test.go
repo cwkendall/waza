@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -59,13 +58,16 @@ func TestEvidenceSavedGradePublicationFailureDoesNotPrintSuccessfulSummary(t *te
 		_, err := request.Tools[0].Handler(copilot.ToolInvocation{ToolName: request.Tools[0].Name})
 		return &execution.ExecutionResponse{Success: true, SessionID: "judge"}, err
 	})
-	output := filepath.Join(t.TempDir(), "missing", "graded.json")
+	// saveOutcome creates a missing parent directory, so make the parent a
+	// regular file to force the publication failure.
+	parent := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(parent, nil, 0600))
+	output := filepath.Join(parent, "graded.json")
 	err = runGradeWithJudge(t.Context(), &stdout, io.Discard, spec, "task", results, "", "", output, false, "", judge)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to save graded outcome")
 	require.Empty(t, stdout.String())
-	_, statErr := os.Stat(output)
-	require.True(t, errors.Is(statErr, os.ErrNotExist))
+	require.NoFileExists(t, output)
 }
 
 func savedEvidencePairFixture(t *testing.T) (string, string, *models.EvaluationOutcome) {
