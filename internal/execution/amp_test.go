@@ -422,7 +422,7 @@ func TestAmpEngine_MissingSkillFailsBeforeLaunch(t *testing.T) {
 	_, err := engine.Execute(context.Background(), &ExecutionRequest{
 		Message: "x", SkillName: "absent-skill", SkillPaths: []string{t.TempDir()}, SourceDir: t.TempDir(),
 	})
-	require.ErrorContains(t, err, `skill "absent-skill" not found`)
+	require.ErrorContains(t, err, "skills not found in declared skill discovery roots: absent-skill")
 	assert.False(t, fake.invoked())
 }
 
@@ -455,8 +455,37 @@ func TestAmpEngine_MissingRequiredSkillFailsBeforeLaunch(t *testing.T) {
 		Message: "x", SkillName: "author", RequiredSkills: []string{"absent-reviewer"},
 		SkillPaths: []string{skillRoot}, SourceDir: t.TempDir(),
 	})
-	require.ErrorContains(t, err, `skill "absent-reviewer" not found`)
+	require.ErrorContains(t, err, "skills not found in declared skill discovery roots: absent-reviewer")
 	assert.False(t, fake.invoked())
+}
+
+func TestAmpEngine_RefusesSymlinkedSkillLikeSandbox(t *testing.T) {
+	for name, link := range map[string]func(t *testing.T, skillRoot, outside string){
+		"skill directory": func(t *testing.T, skillRoot, outside string) {
+			writeSkill(t, outside, "my-skill")
+			require.NoError(t, os.Symlink(filepath.Join(outside, "my-skill"), filepath.Join(skillRoot, "my-skill")))
+		},
+		"SKILL.md": func(t *testing.T, skillRoot, outside string) {
+			writeSkill(t, outside, "my-skill")
+			require.NoError(t, os.Mkdir(filepath.Join(skillRoot, "my-skill"), 0o755))
+			require.NoError(t, os.Symlink(filepath.Join(outside, "my-skill", "SKILL.md"), filepath.Join(skillRoot, "my-skill", "SKILL.md")))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeAmp(t, "success", ampSuccessStream)
+			skillRoot := t.TempDir()
+			link(t, skillRoot, t.TempDir())
+			engine := startAmpEngine(t, "anthropic/m")
+
+			_, sandboxErr := resolveSandboxSkillDirs([]string{skillRoot}, "my-skill", nil)
+			require.ErrorContains(t, sandboxErr, "skills not found in declared skill discovery roots: my-skill")
+			_, err := engine.Execute(context.Background(), &ExecutionRequest{
+				Message: "x", SkillName: "my-skill", SkillPaths: []string{skillRoot}, SourceDir: skillRoot,
+			})
+			require.ErrorContains(t, err, "skills not found in declared skill discovery roots: my-skill")
+			assert.False(t, fake.invoked())
+		})
+	}
 }
 
 func TestAmpEngine_FixtureSkillCopyFailsBeforeLaunch(t *testing.T) {
