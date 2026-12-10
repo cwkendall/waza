@@ -684,3 +684,45 @@ func TestEvalRunnerSetsCancelOnSkillInvocation(t *testing.T) {
 	require.Equal(t, "my-skill", engine.LastReq().CancelOnSkillName,
 		"trigger runner must restrict early cancellation to the target skill")
 }
+
+// finishingEngine starts one session per prompt and records the sessions
+// FinishTrial releases, like AmpEngine archiving trial threads.
+type finishingEngine struct {
+	mu       sync.Mutex
+	started  []string
+	finished []string
+}
+
+func (e *finishingEngine) Initialize(context.Context) error       { return nil }
+func (e *finishingEngine) Shutdown(context.Context) error         { return nil }
+func (e *finishingEngine) SessionUsage(string) *models.UsageStats { return nil }
+
+func (e *finishingEngine) Execute(_ context.Context, req *execution.ExecutionRequest) (*execution.ExecutionResponse, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	id := "T-" + req.Message
+	e.started = append(e.started, id)
+	return &execution.ExecutionResponse{FinalOutput: "ok", Success: true, SessionID: id}, nil
+}
+
+func (e *finishingEngine) FinishTrial(_ context.Context, sessionID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.finished = append(e.finished, sessionID)
+}
+
+func TestTriggerRunnerFinishesEachPromptSession(t *testing.T) {
+	spec := &TestSpec{
+		Skill:                   "my-skill",
+		ShouldTriggerPrompts:    []TestPrompt{{Prompt: "trigger"}},
+		ShouldNotTriggerPrompts: []TestPrompt{{Prompt: "ignore"}},
+	}
+	engine := &finishingEngine{}
+	cfg := config.NewEvalConfig(&models.EvalSpec{SkillName: "my-skill", Config: models.Config{TimeoutSec: 10}})
+
+	_, err := NewRunner(spec, engine, cfg, nil).Run(t.Context())
+	require.NoError(t, err)
+
+	require.ElementsMatch(t, []string{"T-trigger", "T-ignore"}, engine.started)
+	require.ElementsMatch(t, engine.started, engine.finished, "every trigger prompt's session is finished, as in normal trials")
+}
