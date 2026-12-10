@@ -2145,7 +2145,7 @@ See the [task schema reference](https://microsoft.github.io/waza/reference/schem
 ```yaml
 name: my-eval
 skill: my-skill
-schemaVersion: "1.3"
+schemaVersion: "1.2"
 version: "1.0"
 
 config:
