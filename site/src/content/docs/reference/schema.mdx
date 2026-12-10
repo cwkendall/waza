@@ -438,6 +438,10 @@ Unknown pack names and empty `packs` lists are rejected with a configuration err
 **Type:** `full` or `none`
 **Default:** `full`
 
+Automatic capture skips `.git`, `node_modules`, and `.venv` directories,
+including nested ones. Explicitly preserved grader targets inside those
+directories are still captured; unrelated dependency files are not.
+
 `full` preserves bounded, fail-closed post-turn workspace capture. Set `none`
 for evaluations whose selected tasks use only `text`, `json_schema`, `behavior`,
 `action_sequence`, `skill_invocation`, `tool_constraint`, or `tool_calls` graders.
