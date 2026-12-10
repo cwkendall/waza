@@ -228,6 +228,46 @@ func TestFreezeCapturedNativeRequestOmitsUserInput(t *testing.T) {
 	require.Equal(t, string(disabled), string(withScript), "runtime callback state is never serialized")
 }
 
+// v0423FrozenNativeRequest is the exact output of FreezeCapturedNativeRequest
+// at v0.42.3 (06377349) for the request built in
+// TestFreezeCapturedNativeRequestMatchesV0423Bytes, before Sandbox and
+// RequiredSkills existed.
+const v0423FrozenNativeRequest = `{"ModelID":"m","ReasoningEffort":"","Message":"hello","Context":null,"Resources":[{"Path":"a.txt","Content":"eA=="}],"GitResources":null,"WorkDir":"","Instructions":null,"MessageMode":"","Streaming":false,"FirstEventTimeout":0,"EphemeralSession":false,"SkipWorkspaceCapture":true,"SessionID":"","WorkspaceDir":"","SkillName":"","TaskName":"","TaskDescription":"","SourceDir":"","SkillPaths":null,"NoSkills":true,"SuppressSkillBody":false,"TriggerSkillRouting":false,"MCPServers":null,"CommandMocks":null,"CommandMocksBaseDir":"","CancelOnSkillInvocation":false,"ToolPolicy":{"Mode":"deny_all"},"PermissionHandler":null,"Tools":null}`
+
+func TestFreezeCapturedNativeRequestMatchesV0423Bytes(t *testing.T) {
+	newRequest := func() *execution.ExecutionRequest {
+		return &execution.ExecutionRequest{Message: "hello", ModelID: "m", NoSkills: true, SkipWorkspaceCapture: true,
+			ToolPolicy: &execution.ToolPolicy{Mode: execution.ToolPolicyDenyAll},
+			Resources:  []execution.ResourceFile{{Path: "a.txt", Content: []byte("x")}}}
+	}
+	for _, control := range []struct {
+		name   string
+		mutate func(*execution.ExecutionRequest)
+	}{
+		{name: "nil", mutate: func(*execution.ExecutionRequest) {}},
+		{name: "empty required skills", mutate: func(req *execution.ExecutionRequest) { req.RequiredSkills = []string{} }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			req := newRequest()
+			control.mutate(req)
+			raw, err := FreezeCapturedNativeRequest(req)
+			require.NoError(t, err)
+			require.Equal(t, v0423FrozenNativeRequest, string(raw), "unsandboxed requests must keep the v0.42.3 native CLIENT bytes")
+		})
+	}
+
+	req := newRequest()
+	req.Sandbox = &models.SandboxConfig{}
+	req.RequiredSkills = []string{"helper"}
+	raw, err := FreezeCapturedNativeRequest(req)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"Instructions":null,"Sandbox":{"enabled":false},"MessageMode":""`,
+		"a present sandbox, even disabled, remains on the wire")
+	require.Contains(t, string(raw), `"SkillName":"","RequiredSkills":["helper"],"TaskName":""`,
+		"populated required skills remain on the wire")
+	require.NotEqual(t, v0423FrozenNativeRequest, string(raw))
+}
+
 func TestFreezeCapturedNativeRequestRejectsCapturePrecheck(t *testing.T) {
 	req := &execution.ExecutionRequest{
 		NoSkills: true, SkipWorkspaceCapture: true, WorkspaceCapturePrecheck: true,

@@ -662,11 +662,6 @@
       "complexity": 23
     },
     {
-      "file": "cmd/waza/cmd_isolation.go",
-      "function": "runIsolationGate",
-      "complexity": 16
-    },
-    {
       "file": "cmd/waza/cmd_new.go",
       "function": "newCommandE",
       "complexity": 26
@@ -780,11 +775,6 @@
       "file": "cmd/waza/cmd_run_suggest.go",
       "function": "extractCopilotTrace",
       "complexity": 25
-    },
-    {
-      "file": "cmd/waza/cmd_run_suggest.go",
-      "function": "loadSkillResources",
-      "complexity": 16
     },
     {
       "file": "cmd/waza/cmd_runner_assurance.go",
@@ -1629,7 +1619,7 @@
     {
       "file": "internal/cache/cache.go",
       "function": "CacheKeyWithInputs",
-      "complexity": 38
+      "complexity": 36
     },
     {
       "file": "internal/cache/cache.go",
@@ -2014,17 +2004,12 @@
     {
       "file": "internal/execution/copilot.go",
       "function": "(*CopilotEngine).execute",
-      "complexity": 139
+      "complexity": 136
     },
     {
       "file": "internal/execution/copilot.go",
       "function": "NewCopilotEngineBuilder",
       "complexity": 16
-    },
-    {
-      "file": "internal/execution/copilot.go",
-      "function": "loadSkillDefinitionWithReader",
-      "complexity": 18
     },
     {
       "file": "internal/execution/copilot_events_test.go",
@@ -2040,11 +2025,6 @@
       "file": "internal/execution/diagnostics.go",
       "function": "(*CopilotEngine).initializeDiagnostic",
       "complexity": 18
-    },
-    {
-      "file": "internal/execution/diagnostics.go",
-      "function": "(*CopilotEngine).shutdownDiagnostic",
-      "complexity": 17
     },
     {
       "file": "internal/execution/diagnostics_policy_transport_test.go",
@@ -2794,7 +2774,7 @@
     {
       "file": "internal/models/spec.go",
       "function": "(*EvalSpec).Validate",
-      "complexity": 31
+      "complexity": 29
     },
     {
       "file": "internal/models/spec.go",
@@ -3179,7 +3159,7 @@
     {
       "file": "internal/orchestration/task_selection.go",
       "function": "loadSelectedTestCases",
-      "complexity": 18
+      "complexity": 17
     },
     {
       "file": "internal/orchestration/telemetry.go",
@@ -3224,7 +3204,7 @@
     {
       "file": "internal/preflight/inspect.go",
       "function": "discoverTasks",
-      "complexity": 20
+      "complexity": 18
     },
     {
       "file": "internal/preflight/inspect.go",
@@ -3999,7 +3979,7 @@
     {
       "file": "internal/trigger/runner.go",
       "function": "(*Runner).RunDetailed",
-      "complexity": 25
+      "complexity": 24
     },
     {
       "file": "internal/trigger/runner.go",

@@ -245,18 +245,27 @@ func NewService(factory EngineFactory) *Service {
 	if factory == nil {
 		factory = func(cfg models.Config) (execution.AgentEngine, error) {
 			if cfg.EngineType == "copilot-sdk" {
-				return execution.NewCopilotEngineBuilder(cfg.ModelID, &execution.CopilotEngineBuilderOptions{
-					OwnClient: true, DisableCommandMocks: true,
-					DisableAmbientDiscovery: true,
-					// Diagnostic mode propagates lifecycle failures to the
-					// terminal envelope, without a second logging sink.
-					DiagnosticObserver: func(execution.ExecutionDiagnostic) error { return nil },
-				}).Build(), nil
+				return execution.NewCopilotEngineBuilder(cfg.ModelID, copilotEngineOptions(cfg)).Build(), nil
 			}
 			return execution.NewMockEngine(cfg.ModelID), nil
 		}
 	}
 	return &Service{factory: factory}
+}
+
+// copilotEngineOptions returns the default factory's native engine options
+// for an admitted configuration.
+func copilotEngineOptions(cfg models.Config) *execution.CopilotEngineBuilderOptions {
+	return &execution.CopilotEngineBuilderOptions{
+		OwnClient: true, DisableCommandMocks: true,
+		DisableAmbientDiscovery: true,
+		// Sandboxed requests require the restricted CLI environment, which is
+		// fixed when the client starts.
+		SanitizeEnvironment: cfg.Sandbox != nil && cfg.Sandbox.Enabled,
+		// Diagnostic mode propagates lifecycle failures to the
+		// terminal envelope, without a second logging sink.
+		DiagnosticObserver: func(execution.ExecutionDiagnostic) error { return nil },
+	}
 }
 
 // runnerForceStopper is the native runtime's hard-stop seam; it reports

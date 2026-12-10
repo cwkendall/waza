@@ -349,7 +349,7 @@ func TestPrecheckCleanupClaimsGitResourcesAfterShutdownDrain(t *testing.T) {
 		err       error
 	}, 1)
 	go func() {
-		workspace, resources, err := engine.setupWorkspace(t.Context(), nil, nil)
+		workspace, resources, err := engine.setupWorkspace(t.Context(), nil, nil, false)
 		setupResult <- struct {
 			workspace string
 			resources []GitResource

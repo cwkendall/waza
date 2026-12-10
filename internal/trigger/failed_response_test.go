@@ -25,6 +25,9 @@ type failedResponseSession struct {
 }
 
 func (s *failedResponseSession) SessionID() string { return "trigger-session" }
+func (s *failedResponseSession) ConfigureSandbox(context.Context, string, []string, models.SandboxConfig) error {
+	return nil
+}
 func (s *failedResponseSession) Disconnect() error { return nil }
 func (s *failedResponseSession) On(handler copilot.SessionEventHandler) func() {
 	s.handlers = append(s.handlers, handler)

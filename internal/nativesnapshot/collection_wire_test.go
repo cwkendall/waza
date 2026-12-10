@@ -64,6 +64,28 @@ func TestCollectionCaptureReadsPreCancelOnSkillNameRequests(t *testing.T) {
 	}
 }
 
+func TestCollectionCaptureReadsPreSandboxRequests(t *testing.T) {
+	_, locations := fixture(t)
+	captured, err := CaptureCollection(t.Context(), locations)
+	require.NoError(t, err)
+	canonical := string(captured.capture.prepared.canonical)
+	// Captures written by v0.42.3 have no Sandbox or RequiredSkills members;
+	// unsandboxed requests must keep encoding to those exact native CLIENT bytes.
+	require.Contains(t, canonical, `"CancelOnSkillInvocation":false`, "control: request members are present")
+	require.NotContains(t, canonical, `"Sandbox"`)
+	require.NotContains(t, canonical, `"RequiredSkills"`)
+	raw, err := captured.Marshal(t.Context())
+	require.NoError(t, err)
+	retained, err := ReadCollectionCapture(t.Context(), raw)
+	require.NoError(t, err, "pre-sandbox collection captures must reconstruct unchanged native CLIENT bytes")
+	for _, arm := range []releasepolicy.Arm{releasepolicy.Baseline, releasepolicy.Candidate} {
+		request, err := retained.Request(t.Context(), arm, "task")
+		require.NoError(t, err)
+		require.Nil(t, request.Sandbox)
+		require.Empty(t, request.RequiredSkills)
+	}
+}
+
 func TestCollectionCaptureRawWireAdmission(t *testing.T) {
 	for _, test := range []struct {
 		name string

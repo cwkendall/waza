@@ -80,10 +80,8 @@ func loadSelectedTestCases(
 		if err := tc.ValidateForExecutor(spec.Config.EngineType); err != nil {
 			return nil, fmt.Errorf("invalid test case %s: %w", path, err)
 		}
-		if tc.CommandMocks != nil {
-			if err := models.ValidateCommandMocksSchemaVersion(spec.SchemaVersion); err != nil {
-				return nil, fmt.Errorf("invalid test case %s: %w", path, err)
-			}
+		if err := validateTaskCommandMocks(spec, tc); err != nil {
+			return nil, fmt.Errorf("invalid test case %s: %w", path, err)
 		}
 		if err := models.ValidateTaskUserInput(spec.Config, tc); err != nil {
 			return nil, fmt.Errorf("invalid test case %s: %w", path, err)
@@ -102,6 +100,21 @@ func loadSelectedTestCases(
 	}
 
 	return testCases, nil
+}
+
+// validateTaskCommandMocks checks a task's command mocks against the enclosing
+// schema version and sandbox.
+func validateTaskCommandMocks(spec *models.EvalSpec, tc *models.TestCase) error {
+	if tc.CommandMocks == nil {
+		return nil
+	}
+	if err := models.ValidateCommandMocksSchemaVersion(spec.SchemaVersion); err != nil {
+		return err
+	}
+	if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled && len(*tc.CommandMocks) > 0 {
+		return fmt.Errorf("sandbox does not support command_mocks")
+	}
+	return nil
 }
 
 func loadSelectedTestCasesFromCSV(spec *models.EvalSpec, specDir string, now time.Time, jobID string) ([]*models.TestCase, error) {

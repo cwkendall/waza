@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/microsoft/waza/internal/commandmock"
 	"github.com/microsoft/waza/internal/copilotevents"
 	"github.com/microsoft/waza/internal/models"
+	"github.com/microsoft/waza/internal/safeio"
 	"github.com/microsoft/waza/internal/skill"
 	"github.com/microsoft/waza/internal/utils"
 	"github.com/microsoft/waza/internal/workspace"
@@ -143,6 +145,9 @@ type CopilotEngine struct {
 	// SDK process running for other engines / graders. The top-level
 	// command must call [ShutdownSharedClient] to actually stop it.
 	ownsClient bool
+	// sanitizedEnvironment records a client-startup property that cannot be
+	// enabled later for an individual sandboxed session.
+	sanitizedEnvironment bool
 
 	startMu      initializationMutex
 	startErr     error
@@ -155,6 +160,9 @@ type CopilotEngine struct {
 	shuttingDown      bool
 	keepWorkspace     bool // when true, skip workspace cleanup on shutdown
 	cloneGitResources func(context.Context, []models.GitResource, string) ([]GitResource, error)
+	// sandboxConfigDirs holds each sandboxed session's private Copilot config
+	// directory, reused on resume and removed at Shutdown.
+	sandboxConfigDirs map[string]*evidenceJudgeDirs
 
 	// Persistent sessions stay bound to the client generation that created
 	// them, even if later new sessions refresh to a replacement shared client.
@@ -321,6 +329,9 @@ type CopilotEngineBuilderOptions struct {
 	// Custom clients must unblock Start on lifetime-context cancellation or
 	// implement ForceStop(). A healthy client's context outlives Initialize.
 	NewCopilotClient func(clientOptions *copilot.ClientOptions) CopilotClient
+	// SanitizeEnvironment gives this engine's Copilot CLI process the restricted
+	// environment required by sandboxed evaluation requests.
+	SanitizeEnvironment bool
 	// OwnClient selects a fresh production client instead of SharedClient.
 	OwnClient bool
 	// DisableCommandMocks omits the shim registry and rejects command mocks.
@@ -333,6 +344,12 @@ type CopilotEngineBuilderOptions struct {
 	// Calls are serialized outside engine state locks. Observers must not reenter
 	// engine lifecycle methods (including Execute, Initialize, DeleteSession, Shutdown).
 	DiagnosticObserver func(ExecutionDiagnostic) error
+}
+
+// sanitizeEnvironment reports whether options request a sanitized Copilot CLI
+// environment; nil options do not.
+func (options *CopilotEngineBuilderOptions) sanitizeEnvironment() bool {
+	return options != nil && options.SanitizeEnvironment
 }
 
 // NewCopilotEngineBuilder creates a builder for CopilotEngine
@@ -354,6 +371,7 @@ func NewCopilotEngineBuilder(defaultModelID string, options *CopilotEngineBuilde
 	ownsClient := false
 	provider := providerFromEnv()
 	cliArgs := modelCLIArgs()
+	sanitizeEnvironment := options.sanitizeEnvironment()
 
 	disableCommandMocks := options != nil && options.DisableCommandMocks
 	if disableCommandMocks && !options.OwnClient && options.NewCopilotClient == nil {
@@ -363,7 +381,7 @@ func NewCopilotEngineBuilder(defaultModelID string, options *CopilotEngineBuilde
 		if disableCommandMocks {
 			resolveOptions = clientOptions
 		}
-		clientOptions, err := resolveOptions("error", cliArgs)
+		clientOptions, err := resolveOptions("error", cliArgs, sanitizeEnvironment)
 		if err != nil {
 			client = &startupErrorClient{err: err}
 		} else {
@@ -372,19 +390,11 @@ func NewCopilotEngineBuilder(defaultModelID string, options *CopilotEngineBuilde
 		ownsClient = true
 	} else if options == nil || options.NewCopilotClient == nil {
 		// Production: share one SDK process across all engines + graders.
-		opts := SharedClientOptions{CLIArgs: cliArgs}
+		opts := SharedClientOptions{CLIArgs: cliArgs, SanitizeEnvironment: sanitizeEnvironment}
 		client = SharedClient(opts)
 		sharedOpts = &opts
 	} else {
-		copilotOptions := &copilot.ClientOptions{
-			// workspace is set at the session level, instead of at the client.
-			Observability: copilot.ClientObservabilityOptions{LogLevel: "error"},
-			Mode:          copilot.ModeCodingAgent,
-
-			// SDK v2 defaults to in-process hosting; keep the spawned stdio
-			// runtime. We still call client.Start() explicitly in Initialize().
-			Runtime: copilot.SpawnedStdioConnection{Args: cliArgs},
-		}
+		copilotOptions := copilotClientOptions("error", cliArgs, "", sanitizeEnvironment)
 		client = options.NewCopilotClient(copilotOptions)
 		ownsClient = true
 	}
@@ -393,6 +403,7 @@ func NewCopilotEngineBuilder(defaultModelID string, options *CopilotEngineBuilde
 		engine: &CopilotEngine{
 			defaultModelID:          defaultModelID,
 			ownsClient:              ownsClient,
+			sanitizedEnvironment:    sanitizeEnvironment,
 			sharedClientOpts:        sharedOpts,
 			provider:                provider,
 			commandMockSessions:     make(map[string]*commandmock.Session),
@@ -638,6 +649,10 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	if e.disableCommandMocks && len(req.CommandMocks) != 0 {
 		return nil, fmt.Errorf("command mocks are disabled for this Copilot engine")
 	}
+	sandbox, err := e.requestSandbox(req)
+	if err != nil {
+		return nil, err
+	}
 
 	modelID, sourceDir, err := e.extractReqParams(req)
 
@@ -653,9 +668,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 
 	start := time.Now()
 
-	// Reuse an existing workspace when WorkspaceDir is provided (follow-up prompts),
-	// otherwise create a fresh one from the request resources.
-	workspaceDir, workspaceGitResources, err := e.workspaceForRequest(ctx, req)
+	workspaceDir, workspaceGitResources, err := e.workspaceForRequest(ctx, req, sandbox)
 	if err != nil {
 		return nil, err
 	}
@@ -673,48 +686,23 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	}
 
 	// Build skill directories list and system message, unless skills are disabled
-	var skillDirs []string
 	var enableSkills *bool
 	if req.NoSkills {
 		enableSkills = copilot.Bool(false)
 	}
-	var systemMessage *copilot.SystemMessageConfig
-	var systemMessageParts []string
-	if !req.NoSkills {
-		skillDirs = e.getSkillDirs(sourceDir, req)
-		var msg string
-		if e.diagnostics != nil {
-			msg, err = buildSkillSystemMessageChecked(skillDirs, req.SkillName, !req.SuppressSkillBody, false)
-			if err != nil {
-				op := operationFrom(ctx)
-				op.report(StageExecute, CodeExecute, "")
-				return nil, op.err()
-			}
-		} else {
-			msg = buildSkillSystemMessage(skillDirs, req.SkillName, !req.SuppressSkillBody)
-		}
-		if msg != "" {
-			systemMessageParts = append(systemMessageParts, msg)
-		}
-		if msg := buildTriggerSkillRoutingSystemMessage(req.SkillName, req.TriggerSkillRouting && req.SuppressSkillBody); msg != "" {
-			systemMessageParts = append(systemMessageParts, msg)
-		}
-	}
-	if msg := buildInstructionSystemMessage(req.Instructions); msg != "" {
-		systemMessageParts = append(systemMessageParts, msg)
-	}
-	if len(systemMessageParts) > 0 {
-		systemMessage = &copilot.SystemMessageConfig{
-			Mode:    "append",
-			Content: strings.Join(systemMessageParts, "\n"),
-		}
+	skillDirs, systemMessage, err := e.sessionSkillsAndSystemMessage(ctx, req, sourceDir, workspaceDir, sandbox)
+	if err != nil {
+		return nil, err
 	}
 
 	var session CopilotSession
 
-	permRequestCallback := allowAllTools
+	permRequestCallback := copilot.PermissionHandlerFunc(allowAllTools)
 	if req.PermissionHandler != nil {
 		permRequestCallback = req.PermissionHandler
+	}
+	if sandbox != nil {
+		permRequestCallback = sandboxPermissionHandler(permRequestCallback)
 	}
 
 	// Apply the .agent.md tool policy, if any, before creating/resuming the
@@ -748,6 +736,14 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 	}
 	sessionModel, inference := e.provider.session(modelID, req.ReasoningEffort)
 
+	// Sandboxed sessions never read the host's Copilot config or state: each
+	// gets an empty config directory that it keeps across resumes.
+	configDir, newConfigDirs, err := e.sandboxSessionConfigDir(req.SessionID, sandbox)
+	if err != nil {
+		return nil, err
+	}
+	defer closeUntrackedSandboxConfigDirs(&newConfigDirs)
+
 	if req.SessionID == "" {
 		// Create session with updated API
 		session, err = client.CreateSession(ctx, &copilot.CreateSessionOptions{
@@ -766,6 +762,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			},
 			Skills:                copilot.SessionSkillOptions{Directories: skillDirs, Enabled: enableSkills},
 			WorkingDirectory:      workingDir,
+			ConfigDirectory:       configDir,
 			SystemMessage:         systemMessage,
 			Events:                copilot.SessionEventOptions{Streaming: streamingPtr(req.Streaming)},
 			MCP:                   copilot.SessionMCPOptions{Servers: req.MCPServers},
@@ -783,13 +780,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		})
 
 		if err != nil {
-			if op := operationFrom(ctx); op != nil {
-				op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
-				op.report(StageExecute, CodeCreate, "")
-				return nil, op.err()
-			}
-			return nil, fmt.Errorf("failed to create session: %w",
-				addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled()))
+			return nil, e.sessionStartError(ctx, err, CodeCreate, "", modelID, sessionModel)
 		}
 	} else {
 		session, err = client.ResumeSessionWithOptions(ctx, req.SessionID, &copilot.ResumeSessionOptions{
@@ -809,6 +800,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			// these are the directory for the skill itself.
 			Skills:                copilot.SessionSkillOptions{Directories: skillDirs, Enabled: enableSkills},
 			WorkingDirectory:      workingDir,
+			ConfigDirectory:       configDir,
 			SystemMessage:         systemMessage,
 			Events:                copilot.SessionEventOptions{Streaming: streamingPtr(req.Streaming)},
 			MCP:                   copilot.SessionMCPOptions{Servers: req.MCPServers},
@@ -826,17 +818,14 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		})
 
 		if err != nil {
-			if op := operationFrom(ctx); op != nil {
-				op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
-				op.report(StageExecute, CodeResume, req.SessionID)
-				return nil, op.err()
-			}
-			return nil, fmt.Errorf("failed to resume session (%s): %w", req.SessionID,
-				addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled()))
+			return nil, e.sessionStartError(ctx, err, CodeResume, req.SessionID, modelID, sessionModel)
 		}
 	}
 
 	sessionID := session.SessionID()
+	e.trackSandboxConfigDirs(sessionID, &newConfigDirs)
+	deleteSession := req.EphemeralSession && req.SessionID == ""
+	sessionCleaned := false
 	if e.diagnostics != nil && sessionID == "" {
 		op := operationFrom(ctx)
 		op.report(StageExecute, CodeExecute, "")
@@ -888,6 +877,9 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 				}
 			}
 		}()
+		if sessionCleaned {
+			return
+		}
 		if sessionAbandoned {
 			slog.Warn("abandoned unresponsive Copilot session after force stop", "sessionID", sessionID)
 			return
@@ -945,7 +937,7 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 		if abandoned {
 			return
 		}
-		if req.EphemeralSession && req.SessionID == "" {
+		if deleteSession {
 			deleteCtx, cancelDelete := cleanupContext(cleanupParent, 30*time.Second)
 			defer cancelDelete()
 			if err := client.DeleteSession(deleteCtx, sessionID); err != nil {
@@ -960,6 +952,12 @@ func (e *CopilotEngine) execute(ctx context.Context, req *ExecutionRequest, clie
 			}
 		}
 	}()
+	if sandbox != nil {
+		if err := configureSessionSandbox(ctx, client, session, sessionID, workspaceDir, skillDirs, *sandbox); err != nil {
+			sessionCleaned = true
+			return nil, err
+		}
+	}
 
 	eventsCollector := NewSessionEventsCollector()
 	e.usageCollectorsMu.Lock()
@@ -1401,6 +1399,20 @@ func (e *CopilotEngine) retireClient(client CopilotClient) {
 	}
 }
 
+// closeCommandMockSessions closes every command-mock task session the engine
+// opened. Call it only after the engine's sessions are shut down.
+func (e *CopilotEngine) closeCommandMockSessions() {
+	e.commandMocksMu.Lock()
+	commandMockSessions := e.commandMockSessions
+	e.commandMockSessions = make(map[string]*commandmock.Session)
+	e.commandMocksMu.Unlock()
+	for _, commandSession := range commandMockSessions {
+		if _, err := commandSession.Close(); err != nil {
+			slog.Warn("failed to close command-mock task session", "error", err)
+		}
+	}
+}
+
 func (e *CopilotEngine) doShutdown(ctx context.Context) error {
 	sessions, sessionClients := func() (map[string]CopilotSession, map[string]CopilotClient) {
 		e.sessionsMu.Lock()
@@ -1434,19 +1446,16 @@ func (e *CopilotEngine) doShutdown(ctx context.Context) error {
 	// must leave the client running so other engines / graders can use it;
 	// the top-level command stops it via [ShutdownSharedClient]. See
 	// docs/design/135-improve-concurrency.md (R2).
+	var shutdownErr error
 	if e.ownsClient {
 		if err := currentClient.Stop(); err != nil {
-			return fmt.Errorf("failed to stop client: %w", err)
+			shutdownErr = fmt.Errorf("failed to stop client: %w", err)
 		}
 	}
-	e.commandMocksMu.Lock()
-	commandMockSessions := e.commandMockSessions
-	e.commandMockSessions = make(map[string]*commandmock.Session)
-	e.commandMocksMu.Unlock()
-	for _, commandSession := range commandMockSessions {
-		if _, err := commandSession.Close(); err != nil {
-			slog.Warn("failed to close command-mock task session", "error", err)
-		}
+	e.closeCommandMockSessions()
+
+	if err := e.closeSandboxConfigDirs(); err != nil {
+		slog.Warn("failed to remove sandboxed session config directories", "error", err)
 	}
 
 	// remove the workspace folders - should be safe now that all the copilot sessions are shut down
@@ -1482,7 +1491,7 @@ func (e *CopilotEngine) doShutdown(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return shutdownErr
 }
 
 func (e *CopilotEngine) captureUsage(parent context.Context, sessionID string, session CopilotSession, collector *SessionUsageCollector, final bool) {
@@ -1755,11 +1764,131 @@ func (e *CopilotEngine) getSkillDirs(cwd string, req *ExecutionRequest) []string
 	return skillDirs
 }
 
-func (e *CopilotEngine) workspaceForRequest(ctx context.Context, req *ExecutionRequest) (string, []GitResource, error) {
+// requestSandbox returns the request's resolved sandbox policy, or nil when
+// the request is not sandboxed.
+func (e *CopilotEngine) requestSandbox(req *ExecutionRequest) (*models.SandboxConfig, error) {
+	sandbox := req.Sandbox
+	if sandbox == nil || !sandbox.Enabled {
+		return nil, nil
+	}
+	if !e.sanitizedEnvironment {
+		return nil, fmt.Errorf("sandboxed execution requires an engine built with CopilotEngineBuilderOptions.SanitizeEnvironment because the Copilot CLI process environment is fixed at startup")
+	}
+	if len(req.CommandMocks) > 0 {
+		return nil, fmt.Errorf("sandboxed execution does not support command_mocks; command-mock shims run from the denied system temporary directory")
+	}
+	resolved, err := resolveSandboxPaths(*sandbox)
+	if err != nil {
+		return nil, err
+	}
+	return &resolved, nil
+}
+
+// sessionSkillsAndSystemMessage resolves the session's skill directories,
+// unless skills are disabled, checks them against the sandbox policy, and
+// builds the appended system message.
+func (e *CopilotEngine) sessionSkillsAndSystemMessage(ctx context.Context, req *ExecutionRequest, sourceDir, workspaceDir string, sandbox *models.SandboxConfig) ([]string, *copilot.SystemMessageConfig, error) {
+	var skillDirs []string
+	var systemMessageParts []string
+	if !req.NoSkills {
+		var err error
+		if sandbox != nil {
+			skillDirs, err = resolveSandboxSkillDirs(req.SkillPaths, req.SkillName, req.RequiredSkills)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			skillDirs = e.getSkillDirs(sourceDir, req)
+		}
+		var msg string
+		if e.diagnostics != nil {
+			msg, err = buildSkillSystemMessageChecked(skillDirs, req.SkillName, !req.SuppressSkillBody, false)
+			if err != nil {
+				op := operationFrom(ctx)
+				op.report(StageExecute, CodeExecute, "")
+				return nil, nil, op.err()
+			}
+		} else {
+			msg = buildSkillSystemMessage(skillDirs, req.SkillName, !req.SuppressSkillBody)
+		}
+		if msg != "" {
+			systemMessageParts = append(systemMessageParts, msg)
+		}
+		if msg := buildTriggerSkillRoutingSystemMessage(req.SkillName, req.TriggerSkillRouting && req.SuppressSkillBody); msg != "" {
+			systemMessageParts = append(systemMessageParts, msg)
+		}
+	}
+	if sandbox != nil {
+		if err := validateSandboxPathPolicy(workspaceDir, skillDirs, *sandbox); err != nil {
+			return nil, nil, err
+		}
+	}
+	if msg := buildInstructionSystemMessage(req.Instructions); msg != "" {
+		systemMessageParts = append(systemMessageParts, msg)
+	}
+	var systemMessage *copilot.SystemMessageConfig
+	if len(systemMessageParts) > 0 {
+		systemMessage = &copilot.SystemMessageConfig{
+			Mode:    "append",
+			Content: strings.Join(systemMessageParts, "\n"),
+		}
+	}
+	return skillDirs, systemMessage, nil
+}
+
+// configureSessionSandbox applies the sandbox policy to a new or resumed
+// session. On failure it disconnects and deletes the session: a session that
+// failed to acquire its requested sandbox policy must not remain resumable
+// with a weaker policy.
+func configureSessionSandbox(ctx context.Context, client CopilotClient, session CopilotSession, sessionID, workspaceDir string, skillDirs []string, sandbox models.SandboxConfig) error {
+	err := session.ConfigureSandbox(ctx, workspaceDir, skillDirs, sandbox)
+	if err == nil {
+		return nil
+	}
+	configureErr := fmt.Errorf("failed to configure Copilot sandbox: %w", err)
+	disconnectErr := session.Disconnect()
+	deleteCtx, cancelDelete := context.WithTimeout(context.Background(), 30*time.Second)
+	deleteErr := client.DeleteSession(deleteCtx, sessionID)
+	cancelDelete()
+	return errors.Join(configureErr, disconnectErr, deleteErr)
+}
+
+func (e *CopilotEngine) resolveTrackedSandboxWorkspace(path string) (string, error) {
+	canonicalPath, err := canonicalSandboxPath(path)
+	if err != nil {
+		return "", fmt.Errorf("resolving existing sandbox workspace %q: %w", path, err)
+	}
+	info, err := os.Stat(canonicalPath)
+	if err != nil {
+		return "", fmt.Errorf("reading existing sandbox workspace %q: %w", canonicalPath, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("existing sandbox workspace %q is not a directory", canonicalPath)
+	}
+
+	e.workspacesMu.Lock()
+	defer e.workspacesMu.Unlock()
+	for _, tracked := range e.workspaces {
+		if tracked == canonicalPath {
+			return canonicalPath, nil
+		}
+	}
+	return "", fmt.Errorf("sandbox workspace %q was not created by this engine", canonicalPath)
+}
+
+// workspaceForRequest reuses an existing workspace when WorkspaceDir is
+// provided (follow-up prompts), otherwise it creates a fresh one from the
+// request resources. A sandboxed request may only reuse a workspace this engine
+// created.
+func (e *CopilotEngine) workspaceForRequest(ctx context.Context, req *ExecutionRequest, sandbox *models.SandboxConfig) (string, []GitResource, error) {
 	if req.WorkspaceDir != "" {
+		if sandbox != nil {
+			workspaceDir, err := e.resolveTrackedSandboxWorkspace(req.WorkspaceDir)
+			return workspaceDir, nil, err
+		}
 		return req.WorkspaceDir, nil, nil
 	}
-	return e.setupWorkspace(ctx, req.Resources, req.GitResources)
+	return e.setupWorkspace(ctx, req.Resources, req.GitResources, sandbox != nil)
 }
 
 func (e *CopilotEngine) precheckInitialWorkspace(ctx context.Context, req *ExecutionRequest, workspaceDir string, resources []GitResource, modelID string, start time.Time) *ExecutionResponse {
@@ -1772,11 +1901,121 @@ func (e *CopilotEngine) precheckInitialWorkspace(ctx context.Context, req *Execu
 	return nil
 }
 
-func (e *CopilotEngine) setupWorkspace(ctx context.Context, resources []ResourceFile, gitResources []models.GitResource) (string, []GitResource, error) {
-	workspaceDir, err := os.MkdirTemp("", "waza-*")
+// sessionStartError reports a failed session create (resumeID empty) or
+// resume through the diagnostic operation when one is active, and otherwise
+// wraps it with a model-availability hint.
+func (e *CopilotEngine) sessionStartError(ctx context.Context, err error, code DiagnosticCode, resumeID, modelID, sessionModel string) error {
+	if op := operationFrom(ctx); op != nil {
+		op.recordModelFailure(err, "", modelID, sessionModel, e.provider.enabled())
+		op.report(StageExecute, code, resumeID)
+		return op.err()
+	}
+	hinted := addModelUnavailableHint(err, "", modelID, sessionModel, e.provider.enabled())
+	if resumeID == "" {
+		return fmt.Errorf("failed to create session: %w", hinted)
+	}
+	return fmt.Errorf("failed to resume session (%s): %w", resumeID, hinted)
+}
+
+// sandboxSessionConfigDir returns the private Copilot config directory for a
+// sandboxed session: the one tracked for a resumed session, or a new one. The
+// caller owns a new directory until trackSandboxConfigDirs records it.
+// Unsandboxed sessions get no directory.
+func (e *CopilotEngine) sandboxSessionConfigDir(sessionID string, sandbox *models.SandboxConfig) (string, *evidenceJudgeDirs, error) {
+	if sandbox == nil || !sandbox.Enabled {
+		return "", nil, nil
+	}
+	if sessionID != "" {
+		e.workspacesMu.Lock()
+		tracked := e.sandboxConfigDirs[sessionID]
+		e.workspacesMu.Unlock()
+		if tracked != nil {
+			return tracked.config, nil, nil
+		}
+	}
+	dirs, err := newSandboxSessionDirs()
+	if err != nil {
+		return "", nil, fmt.Errorf("creating sandboxed session config directory: %w", err)
+	}
+	return dirs.config, dirs, nil
+}
+
+// trackSandboxConfigDirs records a new config directory against the session
+// that uses it, so resumes reuse it and Shutdown removes it, and clears the
+// caller's ownership.
+func (e *CopilotEngine) trackSandboxConfigDirs(sessionID string, dirs **evidenceJudgeDirs) {
+	if *dirs == nil || sessionID == "" {
+		return
+	}
+	e.workspacesMu.Lock()
+	if e.sandboxConfigDirs == nil {
+		e.sandboxConfigDirs = make(map[string]*evidenceJudgeDirs)
+	}
+	e.sandboxConfigDirs[sessionID] = *dirs
+	e.workspacesMu.Unlock()
+	*dirs = nil
+}
+
+// closeUntrackedSandboxConfigDirs removes a new config directory that no
+// session took ownership of.
+func closeUntrackedSandboxConfigDirs(dirs **evidenceJudgeDirs) {
+	if *dirs == nil {
+		return
+	}
+	if err := (*dirs).close(); err != nil {
+		slog.Warn("failed to remove sandboxed session config directory", "error", err)
+	}
+}
+
+// newSandboxSessionDirs creates a private, empty directory tree outside any
+// project for one sandboxed session, using the evidence judge's isolation.
+func newSandboxSessionDirs() (*evidenceJudgeDirs, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, fmt.Errorf("locating user cache directory: %w", err)
+	}
+	return createEvidenceJudgeDirs(filepath.Join(cache, "waza-sandbox-sessions"))
+}
+
+// closeSandboxConfigDirs removes every sandboxed session config directory.
+// Call it only after the engine's sessions are shut down.
+func (e *CopilotEngine) closeSandboxConfigDirs() error {
+	e.workspacesMu.Lock()
+	dirs := e.sandboxConfigDirs
+	e.sandboxConfigDirs = nil
+	e.workspacesMu.Unlock()
+	var errs []error
+	for _, d := range dirs {
+		errs = append(errs, d.close())
+	}
+	return errors.Join(errs...)
+}
+
+func (e *CopilotEngine) setupWorkspace(ctx context.Context, resources []ResourceFile, gitResources []models.GitResource, sandboxed bool) (string, []GitResource, error) {
+	workspaceRoot := ""
+	if sandboxed {
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to locate user cache for sandbox workspace: %w", err)
+		}
+		workspaceRoot = filepath.Join(cacheDir, "waza", "workspaces")
+		if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
+			return "", nil, fmt.Errorf("failed to create sandbox workspace root: %w", err)
+		}
+	}
+
+	workspaceDir, err := os.MkdirTemp(workspaceRoot, "waza-*")
 
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp workspace: %w", err)
+	}
+	if sandboxed {
+		canonicalWorkspaceDir, resolveErr := canonicalSandboxPath(workspaceDir)
+		if resolveErr != nil {
+			_ = os.RemoveAll(workspaceDir)
+			return "", nil, fmt.Errorf("failed to resolve sandbox workspace: %w", resolveErr)
+		}
+		workspaceDir = canonicalWorkspaceDir
 	}
 
 	if err := e.beginWorkspaceStaging(workspaceDir); err != nil {
@@ -1963,6 +2202,252 @@ func allowAllTools(request copilot.PermissionRequest, invocation copilot.Permiss
 	return &rpc.PermissionDecisionApproveOnce{}, nil
 }
 
+func sandboxPermissionHandler(next copilot.PermissionHandlerFunc) copilot.PermissionHandlerFunc {
+	return func(request copilot.PermissionRequest, invocation copilot.PermissionInvocation) (rpc.PermissionDecision, error) {
+		if request.RequiresManagedApproval() {
+			feedback := "managed policy requires interactive approval, which is unavailable during evaluations"
+			return &rpc.PermissionDecisionReject{Feedback: &feedback}, nil
+		}
+		if permissionRequestsSandboxBypass(request) {
+			feedback := "sandbox bypass is disabled during evaluations"
+			return &rpc.PermissionDecisionReject{Feedback: &feedback}, nil
+		}
+		switch request.(type) {
+		case *copilot.PermissionRequestCustomTool,
+			*copilot.PermissionRequestMCP,
+			*copilot.PermissionRequestRead,
+			*copilot.PermissionRequestShell,
+			// Copilot CLI 1.0.80+ applies the configured native network policy to
+			// built-in URL operations, including redirects and cross-origin fetches.
+			// Keep approval delegation here so stronger inherited policy can still
+			// reject a request without duplicating network enforcement in Waza.
+			*copilot.PermissionRequestURL,
+			*copilot.PermissionRequestWrite:
+			return next(request, invocation)
+		default:
+			feedback := fmt.Sprintf("permission request %q is unavailable during sandboxed evaluations", request.Kind())
+			return &rpc.PermissionDecisionReject{Feedback: &feedback}, nil
+		}
+	}
+}
+
+func permissionRequestsSandboxBypass(request copilot.PermissionRequest) bool {
+	var requested *bool
+	switch value := request.(type) {
+	case *copilot.PermissionRequestRead:
+		requested = value.RequestSandboxBypass
+	case *copilot.PermissionRequestShell:
+		requested = value.RequestSandboxBypass
+	case *copilot.PermissionRequestURL:
+		requested = value.RequestSandboxBypass
+	case *copilot.PermissionRequestWrite:
+		requested = value.RequestSandboxBypass
+	}
+	return requested != nil && *requested
+}
+
+func resolveSandboxPaths(config models.SandboxConfig) (models.SandboxConfig, error) {
+	resolved, err := config.ResolvePaths()
+	if err != nil {
+		return resolved, err
+	}
+	if err := validateSandboxPathPolicy("", nil, resolved); err != nil {
+		return resolved, err
+	}
+	return resolved, nil
+}
+
+func canonicalSandboxPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(resolved)
+}
+
+func validateSandboxPathPolicy(workspaceDir string, skillDirs []string, config models.SandboxConfig) error {
+	tempDirs, err := deniedTemporaryRoots(nil)
+	if err != nil {
+		return err
+	}
+	for _, tempDir := range tempDirs {
+		if err := validateSandboxTempOverlap(tempDir, workspaceDir, skillDirs, config); err != nil {
+			return err
+		}
+	}
+	if workspaceDir != "" {
+		for _, skillDir := range skillDirs {
+			if pathsOverlap(workspaceDir, skillDir) {
+				return fmt.Errorf("sandbox workspace %q overlaps declared skill directory %q", workspaceDir, skillDir)
+			}
+		}
+		for _, readonlyPath := range config.ReadonlyPaths {
+			if pathsOverlap(workspaceDir, readonlyPath) {
+				return fmt.Errorf("sandbox workspace %q overlaps read-only path %q", workspaceDir, readonlyPath)
+			}
+		}
+	}
+	for _, readwritePath := range config.ReadwritePaths {
+		for _, readonlyPath := range config.ReadonlyPaths {
+			if pathsOverlap(readwritePath, readonlyPath) {
+				return fmt.Errorf("read-write sandbox path %q overlaps read-only path %q", readwritePath, readonlyPath)
+			}
+		}
+		for _, skillDir := range skillDirs {
+			if pathsOverlap(readwritePath, skillDir) {
+				return fmt.Errorf("read-write sandbox path %q overlaps declared skill directory %q", readwritePath, skillDir)
+			}
+		}
+	}
+	return nil
+}
+
+// deniedTemporaryRoots returns the temporary roots of the live host
+// environment together with those in processEnv, the environment snapshot the
+// Copilot CLI process was started with. The CLI and its sandboxed children
+// keep using that snapshot after the host environment changes, so both sets
+// must be denied.
+func deniedTemporaryRoots(processEnv []string) ([]string, error) {
+	candidates := []string{os.TempDir()}
+	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
+		candidates = append(candidates, os.Getenv(name), environmentValue(processEnv, name))
+	}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, filepath.Join(os.Getenv("SystemRoot"), "Temp"))
+		if systemRoot := environmentValue(processEnv, "SystemRoot"); systemRoot != "" {
+			candidates = append(candidates, filepath.Join(systemRoot, "Temp"))
+		}
+	} else {
+		candidates = append(candidates, "/tmp")
+	}
+
+	roots := make([]string, 0, len(candidates))
+	seen := make(map[string]bool)
+	for _, value := range candidates {
+		if !validTemporaryDirectory(value) {
+			continue
+		}
+		canonical, err := canonicalSandboxPath(value)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(canonical)
+		if err != nil || !info.IsDir() || seen[canonical] {
+			continue
+		}
+		seen[canonical] = true
+		roots = append(roots, canonical)
+	}
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("could not determine a valid temporary directory to deny")
+	}
+	return roots, nil
+}
+
+// environmentValue returns the last value of name in environ, matching names
+// case-insensitively on Windows.
+func environmentValue(environ []string, name string) string {
+	value := ""
+	for _, entry := range environ {
+		key, entryValue, ok := strings.Cut(entry, "=")
+		if ok && (key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name))) {
+			value = entryValue
+		}
+	}
+	return value
+}
+
+// validateSandboxTempOverlap rejects sandbox paths, the workspace and skill
+// directories that overlap one denied temporary directory.
+func validateSandboxTempOverlap(tempDir, workspaceDir string, skillDirs []string, config models.SandboxConfig) error {
+	for _, path := range append(append([]string{}, config.ReadonlyPaths...), config.ReadwritePaths...) {
+		if pathsOverlap(path, tempDir) {
+			return fmt.Errorf("sandbox path %q overlaps denied temporary directory %q", path, tempDir)
+		}
+	}
+	if workspaceDir != "" && pathsOverlap(workspaceDir, tempDir) {
+		return fmt.Errorf("sandbox workspace %q overlaps denied temporary directory %q", workspaceDir, tempDir)
+	}
+	for _, skillDir := range skillDirs {
+		if pathsOverlap(skillDir, tempDir) {
+			return fmt.Errorf("declared skill directory %q overlaps denied temporary directory %q", skillDir, tempDir)
+		}
+	}
+	return nil
+}
+
+func pathsOverlap(first, second string) bool {
+	contains := func(base, target string) bool {
+		baseInfo, err := os.Stat(base)
+		if err != nil {
+			return false
+		}
+		for current := target; ; current = filepath.Dir(current) {
+			if currentInfo, err := os.Stat(current); err == nil && os.SameFile(baseInfo, currentInfo) {
+				return true
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				return false
+			}
+		}
+	}
+	return contains(first, second) || contains(second, first)
+}
+
+// sessionSandboxConfiguration builds the session policy. processEnv is the
+// environment snapshot the Copilot CLI process was started with.
+func sessionSandboxConfiguration(workspaceDir string, readonlyDirs []string, config models.SandboxConfig, processEnv []string) (*rpc.SessionUpdateOptionsParams, *rpc.PermissionsConfigureParams, error) {
+	if !config.Enabled {
+		return nil, nil, nil
+	}
+	deniedTempDirs, err := deniedTemporaryRoots(processEnv)
+	if err != nil {
+		return nil, nil, err
+	}
+	readonlyPaths := append(append([]string{}, readonlyDirs...), config.ReadonlyPaths...)
+	readwritePaths := append([]string{workspaceDir}, config.ReadwritePaths...)
+	additionalDirectories := make([]string, 0, len(readonlyPaths)+len(config.ReadwritePaths))
+	for _, path := range append(append([]string{}, readonlyPaths...), config.ReadwritePaths...) {
+		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+			additionalDirectories = append(additionalDirectories, path)
+		}
+	}
+
+	return &rpc.SessionUpdateOptionsParams{
+			Permissions: &rpc.SessionUpdatePermissionOptions{
+				Sandbox: &rpc.SandboxConfig{
+					Enabled:                    true,
+					AddCurrentWorkingDirectory: copilot.Bool(false),
+					AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
+					Auth: &rpc.SandboxConfigAuth{
+						Gh:  copilot.Bool(config.GHAuth),
+						Git: copilot.Bool(config.GitAuth),
+					},
+					UserPolicy: &rpc.SandboxConfigUserPolicy{
+						Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
+							DeniedPaths:    deniedTempDirs,
+							ReadonlyPaths:  readonlyPaths,
+							ReadwritePaths: readwritePaths,
+						},
+						Network: &rpc.SandboxConfigUserPolicyNetwork{
+							AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
+							AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
+						},
+						Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
+					},
+				},
+			},
+		}, &rpc.PermissionsConfigureParams{
+			Paths: &rpc.PermissionPathsConfig{
+				AdditionalDirectories: additionalDirectories,
+				WorkspacePath:         &workspaceDir,
+				IncludeTempDirectory:  copilot.Bool(false),
+				Unrestricted:          copilot.Bool(false),
+			},
+		}, nil
+}
+
 // streamingPtr converts the caller's bool Streaming field into the *bool the
 // SDK expects. We always pass an explicit value (never nil) so behavior is
 // stable regardless of any future change to the SDK's default. If we ever
@@ -1988,10 +2473,7 @@ type skillDefinition struct {
 // It intentionally does NOT emit a synthetic <available_skills> inventory:
 // the Copilot SDK already advertises the skills passed via SkillDirectories
 // with correctly-parsed metadata, so a second waza-authored inventory would
-// duplicate that content — and, historically, corrupt it because this
-// package's local frontmatter parser only reads the description line and
-// therefore emitted the block-scalar indicator (">-", ">", "|") as the
-// literal description for skills scaffolded by `waza new skill`. See #578.
+// duplicate that content. See #578.
 func buildSkillSystemMessage(skillDirs []string, skillName string, injectSkillBody bool) string {
 	message, err := buildSkillSystemMessageChecked(skillDirs, skillName, injectSkillBody, true)
 	if err != nil {
@@ -2071,6 +2553,73 @@ func IsSkillAvailable(skillDirs []string, skillName string) bool {
 	return err == nil && sd != nil
 }
 
+func resolveSandboxSkillDirs(searchRoots []string, skillName string, requiredSkills []string) ([]string, error) {
+	names := make([]string, 0, 1+len(requiredSkills))
+	if skillName != "" {
+		names = append(names, skillName)
+	}
+	names = append(names, requiredSkills...)
+
+	dirs, err := ResolveSkillDirectories(searchRoots, names)
+	if err != nil {
+		return nil, fmt.Errorf("resolving sandbox skills: %w", err)
+	}
+	return dirs, nil
+}
+
+// ResolveSkillDirectories resolves selected skill and agent names to their
+// concrete canonical directories beneath the supplied discovery roots.
+func ResolveSkillDirectories(searchRoots, names []string) ([]string, error) {
+	seenNames := make(map[string]bool, len(names))
+	seenDirs := make(map[string]bool, len(names))
+	dirs := make([]string, 0, len(names))
+	var missing []string
+	for _, name := range names {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" || seenNames[key] {
+			continue
+		}
+		seenNames[key] = true
+
+		dir, found, err := ResolveSkillDirectory(searchRoots, name)
+		if err != nil {
+			return nil, fmt.Errorf("resolving skill %q: %w", name, err)
+		}
+		if !found {
+			missing = append(missing, name)
+			continue
+		}
+		if seenDirs[dir] {
+			continue
+		}
+		seenDirs[dir] = true
+		dirs = append(dirs, dir)
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("skills not found in declared skill discovery roots: %s", strings.Join(missing, ", "))
+	}
+	return dirs, nil
+}
+
+// ResolveSkillDirectory resolves one selected skill or agent name to its
+// concrete canonical directory beneath the supplied discovery roots.
+// Definitions are read without following a symlinked final component, because
+// the resolved directory becomes a sandbox grant.
+func ResolveSkillDirectory(searchRoots []string, name string) (string, bool, error) {
+	definition, err := findSkillDefinitionWithReader(searchRoots, name, true, sandboxDefinitionReader)
+	if err != nil {
+		return "", false, err
+	}
+	if definition == nil {
+		return "", false, nil
+	}
+	dir, err := canonicalSandboxPath(definition.Dir)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving definition directory %q: %w", definition.Dir, err)
+	}
+	return dir, true, nil
+}
+
 func findSkillDefinition(skillDirs []string, skillName string) (*skillDefinition, error) {
 	return findSkillDefinitionWithLogging(skillDirs, skillName, true)
 }
@@ -2084,8 +2633,34 @@ type definitionReader struct {
 
 var (
 	runtimeDefinitionReader = definitionReader{read: os.ReadFile}
+	sandboxDefinitionReader = definitionReader{read: readRegularDefinition}
 	offlineDefinitionReader = definitionReader{read: workspace.ReadSkillDefinition, strictSkill: true}
 )
+
+// errUnsafeDefinition marks a symlinked or non-regular definition file. It
+// wraps fs.ErrNotExist so sandbox resolution treats that candidate as absent
+// rather than aborting the walk over its siblings.
+var errUnsafeDefinition = fmt.Errorf("definition is a symlink or not a regular file: %w", fs.ErrNotExist)
+
+// readRegularDefinition reads a definition file without following a symlinked
+// final component, so sandbox grants cannot be redirected outside their roots.
+// A symlinked or non-regular definition reads as errUnsafeDefinition.
+func readRegularDefinition(path string) (data []byte, err error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("reading %q: %w", path, errUnsafeDefinition)
+	}
+	root, err := safeio.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	data, _, err = root.ReadRegularFile(filepath.Base(path), 0)
+	return data, err
+}
 
 func findSkillDefinitionWithLogging(skillDirs []string, skillName string, logRaw bool) (*skillDefinition, error) {
 	return findSkillDefinitionWithReader(skillDirs, skillName, logRaw, runtimeDefinitionReader)
@@ -2174,8 +2749,21 @@ func buildInstructionSystemMessage(instructions []InstructionFile) string {
 	return sb.String()
 }
 
-func loadSkillDefinitionWithReader(dir string, logRaw bool, reader definitionReader, selectedName ...string) (*skillDefinition, error) {
-	// Try SKILL.md first (existing behavior)
+func loadSkillDefinitionWithReader(dir string, logRaw bool, reader definitionReader, selectedName ...string) (definition *skillDefinition, err error) {
+	root, err := safeio.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opening skill definition directory %q: %w", dir, err)
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			definition = nil
+			err = fmt.Errorf("closing skill definition directory %q: %w", dir, closeErr)
+		}
+	}()
+
 	skillPath := filepath.Join(dir, "SKILL.md")
 	data, err := reader.read(skillPath)
 	if err != nil && reader.strictSkill && !errors.Is(err, fs.ErrNotExist) {
@@ -2192,17 +2780,28 @@ func loadSkillDefinitionWithReader(dir string, logRaw bool, reader definitionRea
 		}
 		return &skillDefinition{Name: name, Description: desc, Content: content, Dir: dir, Path: skillPath}, nil
 	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading skill definition %q: %w", skillPath, err)
+	}
 
-	// Try .agent.md files
-	entries, readErr := os.ReadDir(dir)
+	return findAgentDefinition(root, dir, logRaw, reader, selectedName...)
+}
+
+// findAgentDefinition loads the .agent.md definition in dir that matches
+// selectedName, or the first one when no name is selected or none matches.
+func findAgentDefinition(root *safeio.Root, dir string, logRaw bool, reader definitionReader, selectedName ...string) (*skillDefinition, error) {
+	entries, readErr := fs.ReadDir(root.FS(), ".")
 	if readErr != nil {
-		return nil, nil
+		return nil, fmt.Errorf("listing agent definitions in %q: %w", dir, readErr)
 	}
 	var first *skillDefinition
 	for _, entry := range entries {
 		if !entry.IsDir() && skill.IsAgentFile(entry.Name()) {
 			agentPath := filepath.Join(dir, entry.Name())
 			agentData, readErr := reader.read(agentPath)
+			if errors.Is(readErr, errUnsafeDefinition) {
+				continue
+			}
 			if readErr != nil {
 				return nil, fmt.Errorf("reading agent %q: %w", agentPath, readErr)
 			}
