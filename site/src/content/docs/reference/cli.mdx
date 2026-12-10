@@ -119,6 +119,18 @@ references, capability/dependency plans, and offline limitations.
 
 ## waza run
 
+### Amp engine
+
+`--engine amp` (or `config.executor: amp`) runs each task through the Amp CLI
+(`amp -x --stream-json`). Waza runs `AMP_CLI_PATH` when it is set, otherwise
+`amp` from `PATH`; the CLI must already be signed in. An explicit model is
+required. See the [Amp executor](../../guides/eval-yaml/#amp-executor) for
+isolation, follow-up turns and the features it rejects.
+
+```bash
+waza run eval.yaml --engine amp --model <model> --output results.json
+```
+
 ### Harbor engine
 
 See the [Harbor integration guide](../../guides/harbor/) for prerequisites,
@@ -137,7 +149,7 @@ waza run eval.yaml --engine harbor --agent copilot-cli --model gpt-5.3-codex \
 
 | Harbor flag | Default | Description |
 |---|---|---|
-| `--engine` | eval executor | Override with `harbor`, `copilot-sdk`, or `mock`. |
+| `--engine` | eval executor | Override with `harbor`, `copilot-sdk`, `amp`, or `mock`. |
 | `--agent` | `copilot-cli` | Any installed Harbor agent, including `oracle`. |
 | `--sandbox` | `docker` | Harbor environment provider, forwarded as `harbor run --env`. |
 | `--n-concurrent` | `1` | Positive concurrent trial count; otherwise eval `parallel`/`workers` apply when set. |
@@ -285,7 +297,7 @@ implementations. See [Dependency Recovery](/waza/guides/dependency-recovery/).
 | Flag | Short | Type | Default | Description |
 |------|-------|------|---------|-------------|
 | `--context-dir` | | string | `./fixtures` | Fixtures directory path |
-| `--engine` | | string | eval executor | Override with `copilot-sdk`, `mock`, or `harbor` |
+| `--engine` | | string | eval executor | Override with `copilot-sdk`, `amp`, `mock`, or `harbor` |
 | `--output` | `-o` | string | | Save results JSON to file |
 | `--runner-compat` | | bool | false | Added in v0.40.0: route one compatible inline mock/text suite through runner 1.0, retaining local results and exits; unsupported mappings/flags fail. |
 | `--output-dir` | | string | | Directory for structured output; each run creates a UTC-timestamped subdirectory of the specified directory. Mutually exclusive with `--output`. |

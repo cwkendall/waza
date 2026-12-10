@@ -110,6 +110,17 @@ unchanged; it does not downgrade scenario discovery semantics to `1.x`.
 
 ## Changelog
 
+### Amp executor (additive eval and results 1.9)
+
+- `config.executor` and `.waza.yaml` `defaults.engine` accept `amp`, which runs
+  tasks through the Amp CLI. It requires an explicit `config.model` and rejects
+  Copilot-only features. No eval schema version is bumped.
+- Results add optional `tasks[].runs[].session_digest.start_retries`: how many
+  times the amp executor relaunched a first turn that failed with a network
+  error before any thread existed. It is omitted when zero and is never written
+  by other executors. This is an optional addition under writer `1.9`, not a
+  version bump.
+
 ### Partial grader evidence (additive results 1.9, #1114)
 
 - When an operational grader error stops grading after earlier graders
