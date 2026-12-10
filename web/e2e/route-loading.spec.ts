@@ -24,7 +24,7 @@ test("initial production JavaScript stays within 105 KB gzip", async ({ page }) 
     }
   });
   await page.goto("/");
-  await expect(page.getByText("code-explainer")).toBeVisible();
+  await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
   const sizes = await Promise.all(scripts.values());
   expect(sizes.length, "must measure production JavaScript, including any separate runtime").toBeGreaterThan(0);
   const total = sizes.reduce((sum, size) => sum + size, 0);
@@ -58,7 +58,7 @@ test("home loads without a route loading state", async ({ page }) => {
   });
   await page.goto("/");
 
-  await expect(page.getByText("code-explainer")).toBeVisible();
+  await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
   await expect(page.getByRole("status")).toHaveCount(0);
   expect(
     await page.evaluate(
@@ -97,7 +97,7 @@ for (const target of lazyRoutes) {
       },
     );
     await page.goto("/");
-    await expect(page.getByText("code-explainer")).toBeVisible();
+    await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
     blockChunks = true;
 
     const link = page.locator(`a[href="#${target.path}"]`).first();
@@ -138,7 +138,7 @@ for (const target of lazyRoutes.filter(({ path }) => path === "/compare" || path
       (route) => failChunks ? route.abort("failed") : route.continue(),
     );
     await page.goto("/");
-    await expect(page.getByText("code-explainer")).toBeVisible();
+    await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
     failChunks = true;
     await page.evaluate((path) => { window.location.hash = path; }, target.path);
 

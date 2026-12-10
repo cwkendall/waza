@@ -326,9 +326,10 @@ fakes/session helpers. No mock result establishes real-world assurance.
 - Offline replay currently checks stored consistency; it does not recreate
   a model response or establish real-world reproducibility. Live replay,
   assurance policies and new roadmap features are not claimed as shipped.
-- No UI implementation changes are made, so existing dashboard screenshots
-  remain valid. Browser tests exercise historical states without replacing
-  documentation images.
+- The corpus itself makes no UI implementation changes. The additive dashboard
+  run filters change the Eval Runs and Trends views, and their screenshots are
+  regenerated with that change. Browser tests exercise historical states
+  without replacing documentation images.
 
 Every dependent change must run the corpus and document intentional opt-in
 behavior separately. An additive feature must not rewrite these fixtures to

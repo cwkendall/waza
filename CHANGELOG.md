@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a network error before any thread exists is retried (`start_retries`
   in results). The executor rejects prompt graders, MCP servers, mocks,
   responders and `.agent.md` tool policies.
+- **Dashboard run filters.** The Eval Runs and Trends views filter by skill,
+  eval, task, task status, engine, model and date range; KPI cards and CSV
+  export follow the active filters.
 
 ## [0.42.4] - 2026-12-08
 

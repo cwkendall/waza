@@ -124,7 +124,7 @@ test.describe("Screenshots", () => {
 
     // Wait for KPI cards and table to render
     await expect(page.getByText("Total Runs")).toBeVisible();
-    await expect(page.getByText("code-explainer")).toBeVisible();
+    await expect(page.getByRole("table").getByText("code-explainer")).toBeVisible();
 
     await page.screenshot({
       path: "../docs/images/dashboard-overview.png",
