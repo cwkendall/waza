@@ -543,33 +543,36 @@ func (e *AmpEngine) setupWorkspace(ctx context.Context, req *ExecutionRequest) (
 }
 
 // installAmpSkills copies the target skill and every required skill into
-// <workingDir>/.agents/skills/<name>/ where Amp discovers it natively. Skill
-// directories are resolved from the same discovery roots as the Copilot engine
-// (the source directory followed by the request skill paths).
+// <workingDir>/.agents/skills/<name>/ where Amp discovers it natively. Skills
+// are resolved like Copilot sandbox grants (resolveSelectedSkills) from the
+// source directory followed by the request skill paths.
 func installAmpSkills(workingDir string, req *ExecutionRequest) ([]string, error) {
-	var names []string
-	if strings.TrimSpace(req.SkillName) != "" {
-		names = append(names, req.SkillName)
+	names := append([]string{req.SkillName}, req.RequiredSkills...)
+	empty := true
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		empty = false
+		if filepath.Base(name) != name || name == "." || name == ".." {
+			return nil, fmt.Errorf("skill name %q is not a valid directory name", name)
+		}
 	}
-	names = append(names, req.RequiredSkills...)
-	if len(names) == 0 {
+	if empty {
 		return nil, nil
 	}
 	roots, err := ampSkillRoots(req)
 	if err != nil {
 		return nil, err
 	}
-
-	seen := map[string]bool{}
-	var installed []string
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		key := strings.ToLower(name)
-		if name == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		dst, err := installAmpSkill(workingDir, roots, name)
+	skills, err := resolveSelectedSkills(roots, req.SkillName, req.RequiredSkills)
+	if err != nil {
+		return nil, fmt.Errorf("resolving amp skills: %w", err)
+	}
+	installed := make([]string, 0, len(skills))
+	for _, selected := range skills {
+		dst, err := installAmpSkill(workingDir, selected)
 		if err != nil {
 			return nil, err
 		}
@@ -598,20 +601,10 @@ func ampSkillRoots(req *ExecutionRequest) ([]string, error) {
 	return roots, nil
 }
 
-// installAmpSkill copies one skill from the discovery roots into the
-// workspace and returns its installed directory.
-func installAmpSkill(workingDir string, roots []string, name string) (string, error) {
-	if filepath.Base(name) != name || name == "." || name == ".." {
-		return "", fmt.Errorf("skill name %q is not a valid directory name", name)
-	}
-	definition, err := findSkillDefinition(roots, name)
-	if err != nil {
-		return "", fmt.Errorf("resolving skill %q: %w", name, err)
-	}
-	if definition == nil {
-		return "", fmt.Errorf("skill %q not found in skill discovery roots", name)
-	}
-	src := definition.Dir
+// installAmpSkill copies one resolved skill into the workspace and returns its
+// installed directory.
+func installAmpSkill(workingDir string, selected selectedSkill) (string, error) {
+	name := strings.TrimSpace(selected.Name)
 	dst := filepath.Join(workingDir, ".agents", "skills", name)
 	// A fixture copy must not stand in for, or merge into, the skill under test.
 	if _, err := os.Lstat(dst); err == nil {
@@ -620,7 +613,7 @@ func installAmpSkill(workingDir string, roots []string, name string) (string, er
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("creating amp skills directory: %w", err)
 	}
-	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+	if err := os.CopyFS(dst, os.DirFS(selected.Dir)); err != nil {
 		return "", fmt.Errorf("copying skill %q into workspace: %w", name, err)
 	}
 	return dst, nil

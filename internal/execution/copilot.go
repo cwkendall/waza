@@ -2554,25 +2554,40 @@ func IsSkillAvailable(skillDirs []string, skillName string) bool {
 }
 
 func resolveSandboxSkillDirs(searchRoots []string, skillName string, requiredSkills []string) ([]string, error) {
+	skills, err := resolveSelectedSkills(searchRoots, skillName, requiredSkills)
+	if err != nil {
+		return nil, fmt.Errorf("resolving sandbox skills: %w", err)
+	}
+	dirs := make([]string, 0, len(skills))
+	for _, selected := range skills {
+		dirs = append(dirs, selected.Dir)
+	}
+	return dirs, nil
+}
+
+// selectedSkill is a selected skill or agent name and the canonical directory
+// it resolved to.
+type selectedSkill struct {
+	Name string
+	Dir  string
+}
+
+// resolveSelectedSkills resolves the target skill followed by the required
+// skills to their concrete canonical directories beneath the supplied
+// discovery roots. Sandbox grants and AmpEngine staging share it, so both
+// ignore symlinked definitions and skill directories and report the same
+// errors. Names are deduplicated case-insensitively, and a directory selected
+// by two names is returned once.
+func resolveSelectedSkills(searchRoots []string, skillName string, requiredSkills []string) ([]selectedSkill, error) {
 	names := make([]string, 0, 1+len(requiredSkills))
 	if skillName != "" {
 		names = append(names, skillName)
 	}
 	names = append(names, requiredSkills...)
 
-	dirs, err := ResolveSkillDirectories(searchRoots, names)
-	if err != nil {
-		return nil, fmt.Errorf("resolving sandbox skills: %w", err)
-	}
-	return dirs, nil
-}
-
-// ResolveSkillDirectories resolves selected skill and agent names to their
-// concrete canonical directories beneath the supplied discovery roots.
-func ResolveSkillDirectories(searchRoots, names []string) ([]string, error) {
 	seenNames := make(map[string]bool, len(names))
 	seenDirs := make(map[string]bool, len(names))
-	dirs := make([]string, 0, len(names))
+	skills := make([]selectedSkill, 0, len(names))
 	var missing []string
 	for _, name := range names {
 		key := strings.ToLower(strings.TrimSpace(name))
@@ -2593,12 +2608,12 @@ func ResolveSkillDirectories(searchRoots, names []string) ([]string, error) {
 			continue
 		}
 		seenDirs[dir] = true
-		dirs = append(dirs, dir)
+		skills = append(skills, selectedSkill{Name: name, Dir: dir})
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("skills not found in declared skill discovery roots: %s", strings.Join(missing, ", "))
 	}
-	return dirs, nil
+	return skills, nil
 }
 
 // ResolveSkillDirectory resolves one selected skill or agent name to its
