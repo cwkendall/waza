@@ -1068,7 +1068,7 @@ func runSingleModelWithPartialPath(cmd *cobra.Command, spec *models.EvalSpec, sp
 	}
 	if partialPath != "" {
 		runnerOpts = append(runnerOpts, orchestration.WithPartialOutcomeWriter(func(outcome *models.EvaluationOutcome) error {
-			return savePartialOutcome(outcome, partialPath)
+			return saveOutcome(outcome, partialPath)
 		}))
 	}
 	if resultCache != nil {
@@ -2237,6 +2237,9 @@ func saveOutcome(outcome *models.EvaluationOutcome, path string) error {
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
 
 	file, publishMode, err := createOutcomeTempFileForSave(path)
 	if err != nil {
@@ -2323,13 +2326,6 @@ func createExclusiveOutcomeFile(dir, base string, mode os.FileMode) (*os.File, e
 		return file, nil
 	}
 	return nil, fmt.Errorf("allocate temporary outcome file for %s", filepath.Join(dir, base))
-}
-
-func savePartialOutcome(outcome *models.EvaluationOutcome, path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	return saveOutcome(outcome, path)
 }
 
 func allocatePartialOutcomePath(spec *models.EvalSpec) (string, error) {

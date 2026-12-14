@@ -502,6 +502,27 @@ func TestRunCommand_OutputJSON(t *testing.T) {
 	assert.Equal(t, "test-skill", result["skill"])
 }
 
+func TestRunCommand_OutputJSONCreatesMissingParentDirectories(t *testing.T) {
+	resetRunGlobals()
+
+	specPath := createTestSpec(t, "mock")
+	parent := filepath.Join(t.TempDir(), "missing", "nested")
+	outFile := filepath.Join(parent, "results.json")
+	require.NoDirExists(t, parent)
+
+	cmd := newRunCommand()
+	cmd.SetArgs([]string{specPath, "--output", outFile})
+
+	require.NoError(t, cmd.Execute())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(data, &result))
+	assert.Equal(t, "test-eval", result["eval_name"])
+	assert.Equal(t, "test-skill", result["skill"])
+}
+
 func TestRunCommand_GroupByTags(t *testing.T) {
 	resetRunGlobals()
 

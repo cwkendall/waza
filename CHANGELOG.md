@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   eval, task, task status, engine, model and date range; KPI cards and CSV
   export follow the active filters.
 
+### Fixed
+
+- `waza run -o` creates missing parent directories of the output file, so a
+  finished run's results are no longer lost when the directory does not exist.
+
 ## [0.42.4] - 2026-12-08
 
 **Waza v0.42.4 hotfix.** This entry covers changes merged to `main` since
