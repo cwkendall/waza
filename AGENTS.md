@@ -420,7 +420,8 @@ unexecuted checks passed.
 
 Keep task workspaces isolated: copy fixtures into a fresh temporary workspace
 for each task, never modify the original `--context-dir`, and release the
-workspace after execution.
+workspace after execution. Sandboxed Copilot evaluations create the workspace
+under Waza's user-cache root because the native sandbox denies system temp.
 
 CLI tests additionally allocate their temporary storage outside project ancestry,
 even when `TMPDIR` points into a checkout. Their `TestMain` fails closed if the

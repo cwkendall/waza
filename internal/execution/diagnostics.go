@@ -347,6 +347,16 @@ func (e *CopilotEngine) shutdownDiagnostic(ctx context.Context) error {
 			op.report(StageCommandMockCleanup, CodeCleanup, "")
 		}
 	}
+	if err := e.closeSandboxConfigDirs(); err != nil {
+		op.report(StageWorkspaceCleanup, CodeCleanup, "")
+	}
+	e.cleanupWorkspacesDiagnostic(ctx, op)
+	return op.err()
+}
+
+// cleanupWorkspacesDiagnostic removes the engine's Git resources and then its
+// workspaces, reporting each failure to op.
+func (e *CopilotEngine) cleanupWorkspacesDiagnostic(ctx context.Context, op *diagnosticOperation) {
 	e.workspacesMu.Lock()
 	workspaces, gitResources := e.workspaces, e.gitResources
 	e.workspaces, e.gitResources = nil, nil
@@ -363,7 +373,6 @@ func (e *CopilotEngine) shutdownDiagnostic(ctx context.Context) error {
 			}
 		}
 	}
-	return op.err()
 }
 
 func (e *CopilotEngine) deleteSessionDiagnostic(ctx context.Context, id string) error {

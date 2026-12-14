@@ -245,11 +245,7 @@ func discoverTasks(r *Report, spec *models.EvalSpec, base string) ([]*models.Tes
 			if err := task.ValidateForExecutor(spec.Config.EngineType); err != nil {
 				r.add("task.executor", Invalid, path, task.TestID, "", "Task settings are incompatible with the configured executor.", "Use copilot-sdk for command or MCP mocks, user_input_responses, and explicit judge reasoning effort.")
 			}
-			if task.CommandMocks != nil {
-				if err := models.ValidateCommandMocksSchemaVersion(spec.SchemaVersion); err != nil {
-					r.add("task.version", Invalid, path, task.TestID, "", "Task command mocks require a supported enclosing schemaVersion.", "Select schemaVersion 1.3 or newer for legacy command mocks.")
-				}
-			}
+			inspectTaskCommandMocks(r, spec, task, path)
 			inspectTaskUserInput(r, spec, task, path)
 			if len(task.MCPMocks) > 0 {
 				if err := models.ValidateMCPMocksSchemaVersion(spec); err != nil {
@@ -286,6 +282,22 @@ func inspectBlockedTaskMCPMocks(r *Report, spec *models.EvalSpec, data []byte, p
 		inspectMCPMock(r, spec, mock, base, path, declared.ID)
 	}
 	return declared.MCPMocks
+}
+
+// inspectTaskCommandMocks reports task command mocks that the enclosing schema
+// version or sandbox does not support.
+func inspectTaskCommandMocks(r *Report, spec *models.EvalSpec, task *models.TestCase, path string) {
+	if task.CommandMocks == nil {
+		return
+	}
+	if err := models.ValidateCommandMocksSchemaVersion(spec.SchemaVersion); err != nil {
+		r.add("task.version", Invalid, path, task.TestID, "", "Task command mocks require a supported enclosing schemaVersion.", "Select schemaVersion 1.3 or newer for legacy command mocks.")
+	}
+	if spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled && len(*task.CommandMocks) > 0 {
+		r.add("sandbox.command_mocks", Invalid, path, task.TestID, "",
+			"Command mocks are not supported when the Copilot-native sandbox is enabled.",
+			"Remove task command_mocks or run this evaluation without the sandbox.")
+	}
 }
 
 func inspectTaskUserInput(r *Report, spec *models.EvalSpec, task *models.TestCase, path string) {
@@ -345,13 +357,24 @@ func inspectCapabilities(r *Report, spec *models.EvalSpec) {
 		r.add("runtime.executor", Unsupported, r.Source, "", "", meaning, "Select an implemented executor or a reader that explicitly supports this backend.")
 	}
 	r.Capabilities = append(r.Capabilities, Capability{Name: "task_execution", State: state, Meaning: meaning})
-	for _, name := range []string{"mcp_servers", "command_mocks", "runtime_tool_boundary"} {
+	capabilities := []string{"mcp_servers", "command_mocks", "runtime_tool_boundary"}
+	sandboxRequested := spec.Config.Sandbox != nil && spec.Config.Sandbox.Enabled
+	if sandboxRequested {
+		capabilities = append(capabilities, "native_sandbox")
+	}
+	for _, name := range capabilities {
 		support := Unsupported
 		if spec.Config.EngineType == "copilot-sdk" {
 			support = Verified
 		}
 		r.Capabilities = append(r.Capabilities, Capability{Name: name, State: support,
 			Meaning: "Static capability only; not proof of configuration enforcement or task success."})
+	}
+	if sandboxRequested {
+		r.Dependencies = append(r.Dependencies, Dependency{Kind: "boundary", Name: "native_sandbox", Mode: "requested-native-sandbox", State: Unresolved})
+		r.add("sandbox.requested_policy", Unresolved, r.Source, "", "",
+			"Copilot-native sandbox policy is requested; host support, the Copilot runtime version and actual enforcement are not checked offline.",
+			"Run the evaluation on a supported host; sandbox configuration failures fail the task instead of running unsandboxed.")
 	}
 	if spec.Config.EngineType != "copilot-sdk" && (len(spec.MCPMocks) > 0 || len(spec.Config.ServerConfigs) > 0) {
 		r.add("runtime.mcp", Unsupported, r.Source, "", "", "Configured MCP dependencies require an executor with MCP support.", "Use copilot-sdk for MCP execution.")

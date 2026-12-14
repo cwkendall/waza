@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Copilot-native evaluation sandbox (#544).** Scenario evals
+  (`schemaVersion: "2.0"`) can set `config.sandbox` to run model-visible
+  `copilot-sdk` tools inside Copilot CLI's native OS sandbox: the fresh task
+  workspace is read/write, selected skill directories are read-only, and
+  network, developer-tool caches, credentials, host paths and sandbox bypass
+  are denied by default. Legacy `1.x` evals reject the field. The
+  `copilot-native-sandbox` isolation provider now probes the selected evals'
+  sandbox policies through Copilot's sandboxed shell without a model turn and
+  can prove `filesystem` and non-loopback `network` boundaries; `waza
+  isolation preflight --eval` selects the evals to probe, and `waza run` runs
+  the isolation preflight after loading its selected evals. See
+  [Execution isolation](docs/EXECUTION_ISOLATION.md).
+
 ## [0.42.4] - 2026-12-08
 
 **Waza v0.42.4 hotfix.** This entry covers changes merged to `main` since
