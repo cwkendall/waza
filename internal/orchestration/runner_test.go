@@ -187,9 +187,10 @@ func TestBuildExecutionRequest_BasicFields(t *testing.T) {
 		},
 		SkillName: "my-skill",
 		Config: models.Config{
-			EngineType: "copilot-sdk",
-			ModelID:    "gpt-4",
-			TimeoutSec: 120,
+			EngineType:     "copilot-sdk",
+			ModelID:        "gpt-4",
+			TimeoutSec:     120,
+			RequiredSkills: []string{"my-skill", "helper"},
 			Sandbox: &models.SandboxConfig{
 				Enabled:              true,
 				AllowOutboundNetwork: true,
@@ -218,6 +219,7 @@ func TestBuildExecutionRequest_BasicFields(t *testing.T) {
 	// Verify basic fields
 	assert.Equal(t, "Hello world", req.Message)
 	assert.Equal(t, "my-skill", req.SkillName)
+	assert.Equal(t, []string{"my-skill", "helper"}, req.RequiredSkills)
 	assert.Equal(t, "value", req.Context["key"])
 	assert.False(t, req.SuppressSkillBody)
 	require.NotNil(t, req.Sandbox)

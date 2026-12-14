@@ -631,12 +631,14 @@ clearing an old value when the setting is omitted.
 **Type:** string  
 **Required:** yes (in the eval JSON Schema)
 
-**Options:** `mock`, `copilot-sdk`, `harbor`
+**Options:** `mock`, `copilot-sdk`, `amp`, `harbor`
 
 Execution engine:
 
 - `mock` — Mock agent execution; model-backed graders may still call APIs
 - `copilot-sdk` — Real LLM execution
+- `amp` — Real LLM execution through the Amp CLI; requires an explicit
+  `model`. See the [Amp executor](../../guides/eval-yaml/#amp-executor)
 - `harbor` — Optional batch backend; see the [Harbor guide](../../guides/harbor/)
 
 ```yaml

@@ -281,6 +281,26 @@ tasks: ["tasks/*.yaml"]`
 	require.NotEmpty(t, ValidateEvalBytes([]byte(strings.Replace(valid, "executor: copilot-sdk", "executor: mock", 1))))
 }
 
+func TestValidateEvalBytes_AmpExecutor(t *testing.T) {
+	valid := `name: amp
+skill: test-skill
+config:
+  trials_per_task: 1
+  timeout_seconds: 60
+  executor: amp
+  model: anthropic/claude-haiku-5-5
+  reasoning_effort: high
+metrics:
+  - name: score
+    weight: 1
+    threshold: 0.8
+tasks: ["tasks/*.yaml"]`
+	require.Empty(t, ValidateEvalBytes([]byte(valid)), "amp accepts task reasoning_effort")
+	require.NotEmpty(t, ValidateEvalBytes([]byte(strings.Replace(valid, "executor: amp", "executor: ampx", 1))), "near-miss executor name")
+	require.NotEmpty(t, ValidateEvalBytes([]byte(strings.Replace(valid, "executor: amp", "executor: mock", 1))), "mock still rejects reasoning_effort")
+	require.NotEmpty(t, ValidateEvalBytes([]byte(strings.Replace(valid, "reasoning_effort: high", "judge_reasoning_effort: high", 1))), "judges are copilot-sdk only")
+}
+
 func TestValidateEvalBytes_InstructionFiles(t *testing.T) {
 	yaml := `name: test-eval
 skill: test-skill
