@@ -1619,7 +1619,7 @@
     {
       "file": "internal/cache/cache.go",
       "function": "CacheKeyWithInputs",
-      "complexity": 36
+      "complexity": 35
     },
     {
       "file": "internal/cache/cache.go",
@@ -2774,7 +2774,7 @@
     {
       "file": "internal/models/spec.go",
       "function": "(*EvalSpec).Validate",
-      "complexity": 29
+      "complexity": 27
     },
     {
       "file": "internal/models/spec.go",
