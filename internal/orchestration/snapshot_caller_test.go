@@ -200,3 +200,30 @@ func TestSnapshotCaptureFailureKeepsOnlySafeLineage(t *testing.T) {
 		})
 	}
 }
+
+// credentialEngine is a mock engine that reports authentication values, as
+// the Amp engine does.
+type credentialEngine struct {
+	*execution.MockEngine
+	values []string
+}
+
+func (e credentialEngine) CredentialValues() []string { return e.values }
+
+func TestSnapshotRedactsEngineCredentialValues(t *testing.T) {
+	const secret = "syn-amp-identity-0002"
+	const canary = "syn-isolation-canary-0005"
+	cfg, task, request, run := snapshotCallerInputs(t)
+	run.FinalOutput = "output " + secret + " " + canary
+	runner := NewEvalRunner(cfg, credentialEngine{MockEngine: execution.NewMockEngine("m"), values: []string{secret}})
+	runner.evalRunID = "snapshot-eval"
+	runner.snapshotWriter = snapshot.NewWriter(t.TempDir())
+
+	runner.captureSnapshot(task, request, nil, &run, "")
+	require.NotEmpty(t, run.SnapshotPath)
+	data, err := os.ReadFile(run.SnapshotPath)
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(data, []byte(secret)), "the snapshot retains the engine's credential value")
+	require.True(t, bytes.Contains(data, []byte(canary)), "a planted isolation canary stays visible")
+	require.True(t, bytes.Contains(data, []byte("output [REDACTED]")))
+}

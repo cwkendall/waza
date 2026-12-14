@@ -8,12 +8,17 @@ import (
 	"strings"
 
 	"github.com/microsoft/waza/internal/fixtureliterals"
+	"github.com/microsoft/waza/internal/secretvalues"
 	"gopkg.in/yaml.v3"
 )
 
 // RedactionPlaceholder is what we write in place of a redacted value.
 // Stable, easy to grep for, distinguishable from any plausible credential.
 const RedactionPlaceholder = "[REDACTED]"
+
+// SecretValueRule is the rule name recorded when a policy redacts one of the
+// exact values given to WithSecretValues.
+const SecretValueRule = "secret_value"
 
 // RedactionRule is a single named regex that matches a secret-like string.
 // Rule names appear in Snapshot.Redaction.AppliedRules so users can audit
@@ -46,6 +51,26 @@ type Policy struct {
 	matchedRules      map[string]bool `yaml:"-" json:"-"`
 	nonSecretLiterals map[string]bool
 	preservedCount    int
+	// secretValues are exact values, such as an agent CLI's authentication,
+	// redacted before any rule runs.
+	secretValues secretvalues.Set
+}
+
+// WithSecretValues returns a copy of p that also redacts every occurrence of
+// values, whatever their shape. A nil p starts from DefaultPolicy. Values
+// shorter than secretvalues.MinLength are ignored.
+func (p *Policy) WithSecretValues(values []string) *Policy {
+	if p == nil {
+		p = DefaultPolicy()
+	}
+	// Copied rules keep their compiled patterns.
+	return &Policy{
+		Rules:             append([]RedactionRule(nil), p.Rules...),
+		EnvKeyDenyList:    append([]string(nil), p.EnvKeyDenyList...),
+		label:             p.label,
+		nonSecretLiterals: p.nonSecretLiterals,
+		secretValues:      p.secretValues.With(values...),
+	}
 }
 
 // DefaultPolicyWithNonSecretLiterals is only for evaluator-controlled synthetic
@@ -175,6 +200,7 @@ func (p *Policy) forCapture() (*Policy, error) {
 		EnvKeyDenyList:    append([]string(nil), p.EnvKeyDenyList...),
 		label:             p.label,
 		nonSecretLiterals: p.nonSecretLiterals,
+		secretValues:      p.secretValues,
 	}
 	if err := copy.compile(); err != nil {
 		// Custom patterns and compiler errors can themselves contain secrets.
@@ -235,6 +261,14 @@ func (p *Policy) ResetCounters() {
 func (p *Policy) RedactString(s string) string {
 	if p == nil || s == "" {
 		return s
+	}
+	if redacted, n := p.secretValues.Redact(s); n > 0 {
+		if p.matchedRules == nil {
+			p.matchedRules = map[string]bool{}
+		}
+		p.matchedRules[SecretValueRule] = true
+		p.matchCount += n
+		s = redacted
 	}
 	if len(p.nonSecretLiterals) > 0 {
 		return p.redactFixtureString(s)

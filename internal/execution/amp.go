@@ -18,6 +18,7 @@ import (
 	"github.com/microsoft/waza/internal/agentevent"
 	"github.com/microsoft/waza/internal/copilotevents"
 	"github.com/microsoft/waza/internal/models"
+	"github.com/microsoft/waza/internal/secretvalues"
 )
 
 // AmpCLIPathEnv names the environment variable that overrides the Amp CLI
@@ -58,6 +59,65 @@ var ampTransientStartErrors = []string{
 	"bad gateway", "gateway timeout",
 }
 
+// ampCredentialEnv names the environment variables that carry the Amp CLI's
+// own authentication. Their values reach the CLI unchanged and are redacted
+// from everything Waza captures. Other credential-like variables, such as a
+// qualifier's planted leak canary, are deliberately not collected: redacting
+// them would hide the leak their detectors look for.
+var ampCredentialEnv = []string{
+	"AMP_API_KEY", "WAZA_AMP_API_KEY",
+	"AMP_WORKLOAD_IDENTITY_REQUEST_TOKEN", "AMP_THREAD_IDENTITY_AUTH",
+}
+
+// ampCredentialFiles are files the Amp CLI may authenticate from, such as an
+// orb's workload identity. Their contents are redacted like ampCredentialEnv.
+var ampCredentialFiles = []string{"/run/amp/workload-identity-request-token"}
+
+// ampCredentials returns the Amp authentication values in env and in the
+// readable ampCredentialFiles now. A file the engine cannot read is skipped.
+func ampCredentials(env []string) secretvalues.Set {
+	var values []string
+	for _, item := range env {
+		key, value, _ := strings.Cut(item, "=")
+		for _, name := range ampCredentialEnv {
+			if key == name {
+				values = append(values, strings.TrimSpace(value))
+			}
+		}
+	}
+	for _, path := range ampCredentialFiles {
+		if data, err := os.ReadFile(path); err == nil {
+			values = append(values, strings.TrimSpace(string(data)))
+		}
+	}
+	return secretvalues.Set{}.With(values...)
+}
+
+// CredentialValueSource is implemented by engines whose agent CLI
+// authenticates with values that evidence written outside the engine, such
+// as snapshots, must redact.
+type CredentialValueSource interface {
+	CredentialValues() []string
+}
+
+// CredentialValues returns the Amp authentication values the engine redacts
+// from captured runs, so evidence written elsewhere, such as snapshots, can
+// redact them too.
+func (e *AmpEngine) CredentialValues() []string {
+	return e.credentials(os.Environ()).Values()
+}
+
+// credentials returns every Amp authentication value the engine has seen:
+// those in env and the credential files now, and all earlier ones. A rotated
+// identity file therefore never stops an older value being redacted.
+func (e *AmpEngine) credentials(env []string) secretvalues.Set {
+	current := ampCredentials(env)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seenCredentials = e.seenCredentials.With(current.Values()...)
+	return e.seenCredentials
+}
+
 // ampArchiveRetryDelay is the wait before the single retry of a failed archive.
 var ampArchiveRetryDelay = 5 * time.Second
 
@@ -77,6 +137,9 @@ type AmpEngine struct {
 	gitResources  []GitResource
 	usage         map[string]*models.UsageStats
 	configHome    string // empty XDG_CONFIG_HOME for every amp process
+	// seenCredentials holds every Amp authentication value observed during
+	// the engine's lifetime, in memory only.
+	seenCredentials secretvalues.Set
 }
 
 // NewAmpEngine creates an Amp engine. defaultModelID is used when a request
@@ -186,7 +249,7 @@ func (e *AmpEngine) Execute(ctx context.Context, req *ExecutionRequest) (*Execut
 		return nil, err
 	}
 
-	run, errMsg, retries, err := runAmpWithStartRetries(ctx, req, cliPath, configHome, workingDir, args)
+	run, errMsg, retries, err := runAmpWithStartRetries(ctx, req, cliPath, configHome, workingDir, args, e.credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -294,23 +357,33 @@ type ampRun struct {
 	waitErr  error
 	cause    error // cancellation cause of the run context
 	stderr   *tailBuffer
+	secrets  secretvalues.Set // Amp authentication values to redact
+}
+
+// stderrTail returns the retained stderr with Amp authentication redacted.
+func (run *ampRun) stderrTail() string {
+	return run.stderr.redacted(run.secrets)
 }
 
 // runAmp starts amp with args in workingDir, parses its stream until it exits
 // and removes anything the agent left running in its process group.
-func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string) (*ampRun, error) {
+// credentials returns the Amp authentication values to redact; it is called
+// before each stream line and again after amp exits, so a credential file
+// rotated during the run is read again.
+func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string, credentials func([]string) secretvalues.Set) (*ampRun, error) {
 	runCtx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
 	cmd := exec.CommandContext(runCtx, cliPath, args...)
 	cmd.Dir = workingDir
 	cmd.Env = ampEnv(configHome)
 	configureAmpProcess(cmd)
+	secrets := func() secretvalues.Set { return credentials(cmd.Env) }
 	// Bound how long Wait waits on stdout/stderr held open by processes the
 	// agent left running after amp itself exited.
 	cmd.WaitDelay = 5 * time.Second
 	stdout, stdoutWriter := io.Pipe()
 	cmd.Stdout = stdoutWriter
-	run := &ampRun{stderr: &tailBuffer{limit: ampStderrTailBytes}}
+	run := &ampRun{stderr: &tailBuffer{limit: ampStderrTailBytes}, secrets: secrets()}
 	cmd.Stderr = run.stderr
 
 	NotifyActorDispatch(ctx)
@@ -330,7 +403,7 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, wor
 		stopWatchdog = timer.Stop
 		defer timer.Stop()
 	}
-	run.stream, run.parseErr = parseAmpStream(stdout, ampProgressCallbacks(ctx, stopWatchdog))
+	run.stream, run.parseErr = parseAmpStream(stdout, secrets, ampProgressCallbacks(ctx, stopWatchdog))
 	if run.parseErr != nil {
 		// Stop the process and drain so Wait cannot block on an unread pipe.
 		cancelRun(run.parseErr)
@@ -344,6 +417,7 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, wor
 	}
 	// Remove anything the agent left running in amp's process group.
 	killAmpProcessGroup(cmd)
+	run.secrets = secrets()
 	run.cause = context.Cause(runCtx)
 	return run, nil
 }
@@ -355,9 +429,9 @@ func runAmp(ctx context.Context, req *ExecutionRequest, cliPath, configHome, wor
 // thread ID, any event or any usage, or that failed for any other reason, is
 // never retried. The last failure is returned when retries run out or the
 // trial context ends during a wait.
-func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string) (*ampRun, string, int, error) {
+func runAmpWithStartRetries(ctx context.Context, req *ExecutionRequest, cliPath, configHome, workingDir string, args []string, credentials func([]string) secretvalues.Set) (*ampRun, string, int, error) {
 	for retries := 0; ; retries++ {
-		run, err := runAmp(ctx, req, cliPath, configHome, workingDir, args)
+		run, err := runAmp(ctx, req, cliPath, configHome, workingDir, args, credentials)
 		if err != nil {
 			return nil, "", retries, err
 		}
@@ -444,7 +518,7 @@ func ampRunErrorMessage(ctx context.Context, req *ExecutionRequest, run *ampRun)
 		return fmt.Sprintf("amp run failed (%s): %s", stream.ResultSubtype, stream.FinalOutput)
 	case run.waitErr != nil:
 		errMsg := fmt.Sprintf("amp CLI exited with error: %v", run.waitErr)
-		if tail := strings.TrimSpace(run.stderr.String()); tail != "" {
+		if tail := strings.TrimSpace(run.stderrTail()); tail != "" {
 			errMsg += ": " + tail
 		}
 		return errMsg
@@ -477,6 +551,11 @@ func ampResponse(req *ExecutionRequest, run *ampRun, errMsg string, start time.T
 	var captureErr error
 	if !req.SkipWorkspaceCapture {
 		workspaceFiles, captureErr = captureWorkspaceFiles(workspaceDir, req.WorkspaceCapturePaths)
+		for path, content := range workspaceFiles {
+			if redacted, n := run.secrets.Redact(string(content)); n > 0 {
+				workspaceFiles[path] = []byte(redacted)
+			}
+		}
 	}
 
 	resp := &ExecutionResponse{
@@ -673,8 +752,15 @@ func (e *AmpEngine) Shutdown(ctx context.Context) error {
 		}
 	}
 	e.gitResources = nil
+	// Grading is over; a preserved workspace outlives the run as evidence, so
+	// it keeps no Amp authentication. Only engine-created workspaces are
+	// redacted, never a caller's WorkspaceDir.
+	preservedSecrets := e.seenCredentials.With(ampCredentials(os.Environ()).Values()...)
 	for _, dir := range e.workspaces {
 		if e.keepWorkspace {
+			if err := redactWorkspaceTree(dir, preservedSecrets); err != nil {
+				errs = append(errs, err)
+			}
 			fmt.Fprintf(os.Stderr, "Workspace preserved: %s\n", dir)
 			continue
 		}
@@ -699,7 +785,7 @@ func (e *AmpEngine) FinishTrial(ctx context.Context, sessionID string) {
 	ready, cliPath, settingsPath, configHome := e.initialized && !e.shutdown, e.cliPath, e.settingsPath, e.configHome
 	e.mu.Unlock()
 	if ready {
-		archiveAmpThread(ctx, cliPath, settingsPath, configHome, sessionID)
+		archiveAmpThread(ctx, cliPath, settingsPath, configHome, sessionID, e.credentials)
 	}
 }
 
@@ -710,11 +796,58 @@ func (e *AmpEngine) SessionUsage(sessionID string) *models.UsageStats {
 	return cloneUsage(e.usage[sessionID])
 }
 
+// redactWorkspaceTree redacts secrets from every regular file below dir in
+// place, keeping each file's mode. It never follows symbolic links, so files
+// outside dir are untouched. It returns an error naming each file it could
+// not redact.
+func redactWorkspaceTree(dir string, secrets secretvalues.Set) error {
+	if secrets.Empty() {
+		return nil
+	}
+	var errs []error
+	walkErr := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("redacting preserved amp workspace: %w", err))
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		if err := redactWorkspaceFile(path, secrets); err != nil {
+			errs = append(errs, fmt.Errorf("redacting preserved amp workspace file %s: %w", path, err))
+		}
+		return nil
+	})
+	return errors.Join(append(errs, walkErr)...)
+}
+
+func redactWorkspaceFile(path string, secrets secretvalues.Set) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	redacted, n := secrets.Redact(string(data))
+	if n == 0 {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode().Perm()
+	if err := os.Chmod(path, mode|0o200); err != nil {
+		return err
+	}
+	writeErr := os.WriteFile(path, []byte(redacted), mode)
+	return errors.Join(writeErr, os.Chmod(path, mode))
+}
+
 // tailBuffer keeps the last limit bytes written to it.
 type tailBuffer struct {
-	mu    sync.Mutex
-	limit int
-	buf   bytes.Buffer
+	mu        sync.Mutex
+	limit     int
+	buf       bytes.Buffer
+	truncated bool // earlier output was dropped
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
@@ -723,6 +856,7 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.buf.Write(p)
 	if extra := t.buf.Len() - t.limit; extra > 0 {
 		t.buf.Next(extra)
+		t.truncated = true
 	}
 	return len(p), nil
 }
@@ -731,6 +865,18 @@ func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.buf.String()
+}
+
+// redacted returns the tail with secrets redacted, including a secret's
+// fragment left at the start by truncation.
+func (t *tailBuffer) redacted(secrets secretvalues.Set) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.truncated {
+		return secrets.RedactTail(t.buf.String())
+	}
+	text, _ := secrets.Redact(t.buf.String())
+	return text
 }
 
 // ampTrialLabel marks every thread a trial creates, so trials can be filtered
@@ -742,8 +888,8 @@ const ampTrialLabel = "eval-trial"
 // is logged, leaves one unarchived thread and does not change any trial
 // outcome. The first attempt runs even when the trial was canceled, because
 // killed trials leave threads too; the retry is skipped once the trial ends.
-func archiveAmpThread(parent context.Context, cliPath, settingsPath, configHome, threadID string) {
-	stderr, err := runAmpArchive(parent, cliPath, settingsPath, configHome, threadID)
+func archiveAmpThread(parent context.Context, cliPath, settingsPath, configHome, threadID string, credentials func([]string) secretvalues.Set) {
+	stderr, err := runAmpArchive(parent, cliPath, settingsPath, configHome, threadID, credentials)
 	if err == nil {
 		return
 	}
@@ -754,7 +900,7 @@ func archiveAmpThread(parent context.Context, cliPath, settingsPath, configHome,
 		select {
 		case <-parent.Done():
 		case <-timer.C:
-			stderr, err = runAmpArchive(parent, cliPath, settingsPath, configHome, threadID)
+			stderr, err = runAmpArchive(parent, cliPath, settingsPath, configHome, threadID, credentials)
 		}
 		timer.Stop()
 	}
@@ -765,7 +911,7 @@ func archiveAmpThread(parent context.Context, cliPath, settingsPath, configHome,
 
 // runAmpArchive runs one `amp threads archive` call and returns its trimmed
 // stderr tail.
-func runAmpArchive(parent context.Context, cliPath, settingsPath, configHome, threadID string) (string, error) {
+func runAmpArchive(parent context.Context, cliPath, settingsPath, configHome, threadID string, credentials func([]string) secretvalues.Set) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
 	// Run from a fresh directory of our own, never Waza's working directory
@@ -782,7 +928,7 @@ func runAmpArchive(parent context.Context, cliPath, settingsPath, configHome, th
 	stderr := &tailBuffer{limit: ampStderrTailBytes}
 	cmd.Stderr = stderr
 	err = cmd.Run()
-	return strings.TrimSpace(stderr.String()), err
+	return strings.TrimSpace(stderr.redacted(credentials(cmd.Env))), err
 }
 
 // ampEnv is the process environment with XDG_CONFIG_HOME replaced and

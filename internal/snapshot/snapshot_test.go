@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,5 +327,37 @@ func makeSnapshot(t *testing.T, events []models.ToolEvent) *Snapshot {
 		Env:           SnapshotEnv{},
 		Redaction:     SnapshotRedaction{Policy: "default"},
 		Result:        SnapshotResult{Status: models.StatusPassed},
+	}
+}
+
+func TestPolicyWithSecretValuesRedactsExactValues(t *testing.T) {
+	const secret = `syn-amp-key"quote\back-0001`
+	const canary = "syn-isolation-canary-0005"
+	base := DefaultPolicy()
+	p := base.WithSecretValues([]string{secret, "short"})
+	if got := p.RedactString("key " + secret + " canary " + canary + " short"); got != "key [REDACTED] canary "+canary+" short" {
+		t.Fatalf("exact values were not redacted alone: %q", got)
+	}
+	if !slices.Contains(p.MatchedRules(), SecretValueRule) {
+		t.Fatalf("matched rules %v omit %s", p.MatchedRules(), SecretValueRule)
+	}
+	if got := base.RedactString(secret); got != secret {
+		t.Fatal("WithSecretValues changed the policy it was derived from")
+	}
+	var disabled *Policy
+	if got := disabled.WithSecretValues([]string{secret}); got.Label() != "default" || got.RedactString(secret) != RedactionPlaceholder {
+		t.Fatalf("a nil policy did not gain the default rules and the value: label %q", got.Label())
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "env.txt"), []byte("key="+secret+"\ncanary="+canary+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := CaptureWorkspace(root, []string{"env.txt"}, nil, p, WorkspaceLimits{4096, 8192})
+	if err != nil || len(files) != 1 {
+		t.Fatalf("capture failed: %v", err)
+	}
+	if files[0].Content != "key=[REDACTED]\ncanary="+canary+"\n" {
+		t.Fatalf("workspace content not redacted to the exact value only: %q", files[0].Content)
 	}
 }

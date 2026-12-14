@@ -19,6 +19,7 @@ import (
 
 	"github.com/microsoft/waza/internal/copilotevents"
 	"github.com/microsoft/waza/internal/models"
+	"github.com/microsoft/waza/internal/secretvalues"
 )
 
 // Synthetic streams in the shape emitted by `amp -x --stream-json`.
@@ -43,7 +44,7 @@ const ampInitOnlyStream = `{"type":"system","subtype":"init","cwd":"/tmp/ws","se
 
 func TestParseAmpStream_MapsObservations(t *testing.T) {
 	var inits, assistants, tools int
-	got, err := parseAmpStream(strings.NewReader(ampSuccessStream), ampStreamCallbacks{
+	got, err := parseAmpStream(strings.NewReader(ampSuccessStream), noSecrets, ampStreamCallbacks{
 		OnInit:      func() { inits++ },
 		OnAssistant: func() { assistants++ },
 		OnToolUse:   func() { tools++ },
@@ -83,7 +84,7 @@ func TestParseAmpStream_MapsObservations(t *testing.T) {
 
 func TestParseAmpStream_UnansweredToolIsNotSuccessful(t *testing.T) {
 	stream := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"TU-9","name":"shell_command","input":{"command":"sleep 99"}}]}}` + "\n"
-	got, err := parseAmpStream(strings.NewReader(stream), ampStreamCallbacks{})
+	got, err := parseAmpStream(strings.NewReader(stream), noSecrets, ampStreamCallbacks{})
 	require.NoError(t, err)
 	require.Len(t, got.ToolCalls, 1)
 	assert.False(t, got.ToolCalls[0].Success)
@@ -94,19 +95,21 @@ func TestParseAmpStream_UnansweredToolIsNotSuccessful(t *testing.T) {
 
 func TestParseAmpStream_RejectsMalformedLine(t *testing.T) {
 	stream := ampInitOnlyStream + "not json\r\n"
-	got, err := parseAmpStream(strings.NewReader(stream), ampStreamCallbacks{})
+	got, err := parseAmpStream(strings.NewReader(stream), noSecrets, ampStreamCallbacks{})
 	require.ErrorContains(t, err, "amp stream line 2 is not valid JSON")
 	assert.True(t, got.HasInit, "observations before the bad line are kept")
 }
 
 func TestParseAmpStream_AcceptsCRLFAndMissingFinalNewline(t *testing.T) {
 	stream := strings.ReplaceAll(strings.TrimSuffix(ampFailureStream, "\n"), "\n", "\r\n")
-	got, err := parseAmpStream(strings.NewReader(stream), ampStreamCallbacks{})
+	got, err := parseAmpStream(strings.NewReader(stream), noSecrets, ampStreamCallbacks{})
 	require.NoError(t, err)
 	assert.True(t, got.HasResult)
 	assert.True(t, got.IsError)
 	assert.Equal(t, "model unavailable", got.FinalOutput)
 }
+
+func noSecrets() secretvalues.Set { return secretvalues.Set{} }
 
 // fakeAmpScript records its argv (NUL separated), working directory and child
 // PID next to FAKE_AMP_LOG, then behaves according to FAKE_AMP_MODE. Its first
@@ -138,15 +141,23 @@ fi
 pwd -P > "$log.cwd"
 printf '%s' "$XDG_CONFIG_HOME" > "$log.xdg"
 printf '%s' "${AMP_TOOLBOX-unset}" > "$log.toolbox"
+if [ -n "$FAKE_AMP_AUTH_LOG" ]; then
+  printf '%s\0%s\0%s\0' "$AMP_API_KEY" "$AMP_WORKLOAD_IDENTITY_REQUEST_TOKEN" "$AMP_THREAD_IDENTITY_AUTH" > "$FAKE_AMP_AUTH_LOG"
+  cat "$FAKE_AMP_IDENTITY_FILE" > "$FAKE_AMP_AUTH_LOG.file"
+  # Like a platform rotating the workload identity while the trial runs.
+  if [ -n "$FAKE_AMP_ROTATE_TO" ]; then printf '%s\n' "$FAKE_AMP_ROTATE_TO" > "$FAKE_AMP_IDENTITY_FILE"; fi
+fi
 : > "$log.args"
 for a in "$@"; do printf '%s\0' "$a" >> "$log.args"; done
 case "$FAKE_AMP_MODE" in
   success)
     printf 'HELLO\n' > output.txt
+    if [ -n "$FAKE_AMP_WRITE" ]; then printf '%s' "$FAKE_AMP_WRITE" > leaked.txt; chmod 0444 leaked.txt; fi
     cat "$FAKE_AMP_STREAM"
     ;;
   fail)
     cat "$FAKE_AMP_STREAM"
+    [ -n "$FAKE_AMP_STDERR" ] && printf '%s' "$FAKE_AMP_STDERR" >&2
     exit 1
     ;;
   hang)

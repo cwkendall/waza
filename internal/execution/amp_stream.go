@@ -12,6 +12,7 @@ import (
 	copilot "github.com/microsoft/copilot-sdk/go/v2"
 
 	"github.com/microsoft/waza/internal/models"
+	"github.com/microsoft/waza/internal/secretvalues"
 )
 
 // ampStreamResult is the observed outcome of one `amp -x --stream-json` run.
@@ -87,8 +88,11 @@ type ampUsage struct {
 // parseAmpStream reads Amp's newline-delimited `--stream-json` output and
 // maps it to waza's engine-neutral observations. It returns the partial
 // result together with an error for malformed lines or read failures so
-// callers can still report what was observed.
-func parseAmpStream(r io.Reader, callbacks ampStreamCallbacks) (*ampStreamResult, error) {
+// callers can still report what was observed. Every occurrence of a value
+// that secrets returns, called afresh for each line, is redacted from the line
+// before it is decoded, so nothing built from the stream (events, tool calls,
+// final output) carries one.
+func parseAmpStream(r io.Reader, secrets func() secretvalues.Set, callbacks ampStreamCallbacks) (*ampStreamResult, error) {
 	result := &ampStreamResult{}
 	var usage *models.UsageStats
 	toolIndex := map[string]int{}
@@ -100,7 +104,7 @@ func parseAmpStream(r io.Reader, callbacks ampStreamCallbacks) (*ampStreamResult
 		if len(raw) > 0 {
 			lineNumber++
 			result.Lines = lineNumber
-			if err := applyAmpStreamLine(raw, lineNumber, result, &usage, toolIndex, callbacks); err != nil {
+			if err := applyAmpStreamLine(raw, lineNumber, secrets(), result, &usage, toolIndex, callbacks); err != nil {
 				result.Usage = usage
 				return result, err
 			}
@@ -115,11 +119,12 @@ func parseAmpStream(r io.Reader, callbacks ampStreamCallbacks) (*ampStreamResult
 	}
 }
 
-func applyAmpStreamLine(raw []byte, lineNumber int, result *ampStreamResult, usage **models.UsageStats, toolIndex map[string]int, callbacks ampStreamCallbacks) error {
+func applyAmpStreamLine(raw []byte, lineNumber int, secrets secretvalues.Set, result *ampStreamResult, usage **models.UsageStats, toolIndex map[string]int, callbacks ampStreamCallbacks) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
 	}
+	trimmed = redactAmpLine(trimmed, secrets)
 	var line ampStreamLine
 	if err := json.Unmarshal(trimmed, &line); err != nil {
 		return fmt.Errorf("amp stream line %d is not valid JSON: %w", lineNumber, err)
@@ -143,6 +148,55 @@ func applyAmpStreamLine(raw []byte, lineNumber int, result *ampStreamResult, usa
 		applyAmpResult(&line, result, usage)
 	}
 	return nil
+}
+
+// redactAmpLine returns a JSON line with secrets redacted from every string,
+// including object keys. It works on decoded strings, so a secret is found
+// however the line escapes it, and re-encodes the line, so the result stays
+// valid JSON. A line that is not exactly one JSON value is returned unchanged
+// for the caller to reject.
+func redactAmpLine(line []byte, secrets secretvalues.Set) []byte {
+	if secrets.Empty() {
+		return line
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return line
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return line
+	}
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(redactJSONStrings(value, secrets)); err != nil {
+		return line
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+}
+
+func redactJSONStrings(value any, secrets secretvalues.Set) any {
+	switch v := value.(type) {
+	case string:
+		redacted, _ := secrets.Redact(v)
+		return redacted
+	case []any:
+		for i := range v {
+			v[i] = redactJSONStrings(v[i], secrets)
+		}
+		return v
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			redactedKey, _ := secrets.Redact(key)
+			out[redactedKey] = redactJSONStrings(item, secrets)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 // applyAmpInit records the first init line.

@@ -2287,6 +2287,11 @@ func (r *EvalRunner) captureSnapshot(tc *models.TestCase, req *execution.Executi
 		EvaluatorOnly:      r.snapshotEvaluatorOnly,
 		WorkspaceLimits:    r.snapshotWorkspaceLimits,
 	}
+	// Engines that authenticate an agent CLI name its credential values, so
+	// the snapshot redacts them whatever their shape.
+	if source, ok := r.engine.(execution.CredentialValueSource); ok {
+		in.Policy = in.Policy.WithSecretValues(source.CredentialValues())
+	}
 	if spec != nil {
 		in.Engine = snapshot.SnapshotEngine{Type: spec.Config.EngineType, ModelID: spec.Config.ModelID,
 			JudgeModel: spec.Config.JudgeModel, TimeoutSec: spec.Config.TimeoutSec}
