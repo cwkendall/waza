@@ -360,6 +360,59 @@ func TestCopilotProfileRejectsOnlyExplicitNullMetricsBeforeRuntime(t *testing.T)
 	}
 }
 
+// TestDefaultFactorySanitizesSandboxedCopilotEngines proves that the default
+// runner-unit factory builds a sandbox-capable engine for an admitted
+// sandboxed spec. Diagnostic mode deliberately hides causes, so the request is
+// replayed on an engine built from the same options without the observer; it
+// fails sandbox path resolution, which runs after the sanitized-environment
+// check and before any runtime use.
+func TestDefaultFactorySanitizesSandboxedCopilotEngines(t *testing.T) {
+	const sanitizeError = "requires an engine built with CopilotEngineBuilderOptions.SanitizeEnvironment"
+	for _, control := range []struct {
+		name    string
+		sandbox string
+	}{
+		{name: "sandboxed", sandbox: "  sandbox:\n    enabled: true\n"},
+		{name: "unsandboxed"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			request := fixture(t)
+			request.RequiredCapabilities = []string{"exact-unit", "inline.copilot-text"}
+			request.AllowPaidExecution = true
+			eval := strings.Replace(request.Input.Eval, "executor: mock", "executor: copilot-sdk", 1)
+			eval = strings.Replace(eval, "  timeout_seconds: 30\n", "  timeout_seconds: 30\n"+control.sandbox, 1)
+			require.Contains(t, eval, "executor: copilot-sdk\n")
+			require.Contains(t, eval, "  timeout_seconds: 30\n"+control.sandbox)
+			request.Input.Eval = eval
+
+			admitted, err := resolve(&request)
+			require.NoError(t, err)
+			sandboxed := control.sandbox != ""
+			require.Equal(t, sandboxed, admitted.spec.Config.Sandbox != nil && admitted.spec.Config.Sandbox.Enabled)
+
+			engine, err := NewService(nil).factory(admitted.spec.Config)
+			require.NoError(t, err)
+			native, ok := engine.(*execution.CopilotEngine)
+			require.True(t, ok, "%T", engine)
+			require.NoError(t, native.ValidateRunnerTextRuntime())
+
+			options := copilotEngineOptions(admitted.spec.Config)
+			require.Equal(t, sandboxed, options.SanitizeEnvironment)
+			options.DiagnosticObserver = nil
+			_, err = execution.NewCopilotEngineBuilder(admitted.spec.Config.ModelID, options).Build().Execute(t.Context(), &execution.ExecutionRequest{
+				Message: "hello",
+				Sandbox: &models.SandboxConfig{Enabled: true, ReadonlyPaths: []string{"$WAZA_RUNNERUNIT_UNSET_SANDBOX_VARIABLE/cache"}},
+			})
+			if sandboxed {
+				require.ErrorContains(t, err, "WAZA_RUNNERUNIT_UNSET_SANDBOX_VARIABLE")
+				require.NotContains(t, err.Error(), sanitizeError)
+			} else {
+				require.ErrorContains(t, err, sanitizeError)
+			}
+		})
+	}
+}
+
 func TestSelectionPresenceAndAlternatives(t *testing.T) {
 	base := wire(t, fixture(t))
 	for _, field := range []string{"shard", "task", "trial", "attempt"} {
