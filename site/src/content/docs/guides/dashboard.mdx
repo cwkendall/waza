@@ -315,12 +315,15 @@ waza run eval.yaml -o results.json
 
 ### Filtering
 
-Filter results by:
+The Eval Runs and Trends views share a composable filter bar. Select multiple values within a filter to match any selected value; selections across filters must all match.
 
-- **Status** — Passed / Failed
-- **Tags** — Task tags (e.g., "basic", "edge-case")
-- **Date Range** — Last 7 days, month, all-time
-- **Model** — Specific model only
+- **Skill** — Declared target skills and skills observed in run telemetry
+- **Eval and task** — Evaluation specs and task IDs included in each run
+- **Task status** — Runs containing passed, failed, errored or skipped tasks. Task status matches any task in the run, not only the task selected in the task filter.
+- **Engine and model** — Execution engine and model
+- **Date range** — Last 7, 30 or 90 days, all time, or custom local start/end times
+
+Filters without values are hidden. Runs do not need to declare or invoke a skill to appear in the dashboard. On the Eval Runs view, KPI cards and CSV export reflect the active filters.
 
 ### Search
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -180,6 +181,9 @@ func TestFileStoreProjectionCacheDoesNotLeakMutableData(t *testing.T) {
 	*first[0].WeightedScore = 99
 	first[0].ModelUsage[0].Model = "mutated"
 	*first[0].ModelUsage[0].AICredits = 99
+	first[0].Skills[0] = "mutated"
+	first[0].TaskIDs[0] = "mutated"
+	first[0].TaskStatuses[0] = "mutated"
 
 	second, err := store.ListRuns("", "")
 	if err != nil {
@@ -190,6 +194,7 @@ func TestFileStoreProjectionCacheDoesNotLeakMutableData(t *testing.T) {
 		*second[0].ModelUsage[0].AICredits != 1.25 {
 		t.Fatalf("cached list leaked caller mutations: %+v", second[0])
 	}
+	requireUnmutatedFacets(t, second[0])
 
 	summary, err := store.Summary()
 	if err != nil {
@@ -202,5 +207,16 @@ func TestFileStoreProjectionCacheDoesNotLeakMutableData(t *testing.T) {
 	}
 	if *summary.AvgAICredits != 1.25 {
 		t.Fatalf("cached summary leaked caller mutation: %+v", summary)
+	}
+}
+
+// requireUnmutatedFacets keeps TestFileStoreProjectionCacheDoesNotLeakMutableData
+// within the gocyclo threshold.
+func requireUnmutatedFacets(t *testing.T, run RunSummary) {
+	t.Helper()
+	got := [][]string{run.Skills, run.TaskIDs[:1], run.TaskStatuses}
+	want := [][]string{{"perf-sweep"}, {"task-00"}, {"passed"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cached list leaked filter facet mutations: got %v, want %v", got, want)
 	}
 }

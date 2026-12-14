@@ -109,6 +109,43 @@ func (fs *FileStore) Reload() error {
 	return fs.load()
 }
 
+// runFilterFacets returns the sorted skills (declared and invoked), task IDs
+// and task statuses that the dashboard's run filters offer for a run.
+func runFilterFacets(o *models.EvaluationOutcome) (skills, taskIDs, taskStatuses []string) {
+	skillSet := make(map[string]struct{})
+	if o.SkillTested != "" {
+		skillSet[o.SkillTested] = struct{}{}
+	}
+	taskStatusSet := make(map[string]struct{})
+	for _, t := range o.TestOutcomes {
+		if t.TestID != "" {
+			taskIDs = append(taskIDs, t.TestID)
+		}
+		if t.Status != "" {
+			taskStatusSet[string(t.Status)] = struct{}{}
+		}
+		for _, r := range t.Runs {
+			for _, skill := range r.SkillInvocations {
+				if skill.Name != "" {
+					skillSet[skill.Name] = struct{}{}
+				}
+			}
+		}
+	}
+	skills = make([]string, 0, len(skillSet))
+	for skill := range skillSet {
+		skills = append(skills, skill)
+	}
+	taskStatuses = make([]string, 0, len(taskStatusSet))
+	for status := range taskStatusSet {
+		taskStatuses = append(taskStatuses, status)
+	}
+	sort.Strings(skills)
+	sort.Strings(taskIDs)
+	sort.Strings(taskStatuses)
+	return skills, taskIDs, taskStatuses
+}
+
 func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 	outcome := "passed"
 	if o.Digest.Failed > 0 || o.Digest.Errors > 0 {
@@ -134,6 +171,7 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 		}
 	}
 
+	skills, taskIDs, taskStatuses := runFilterFacets(o)
 	aggUsage := models.AggregateUsageStats(perRunUsage)
 
 	// Digest.Usage is the run-level aggregate written after engine shutdown. It
@@ -176,6 +214,10 @@ func outcomeToSummary(o *models.EvaluationOutcome) RunSummary {
 		ID:              o.RunID,
 		Spec:            o.BenchName,
 		Model:           o.Setup.ModelID,
+		Engine:          o.Setup.EngineType,
+		Skills:          skills,
+		TaskIDs:         taskIDs,
+		TaskStatuses:    taskStatuses,
 		JudgeModel:      o.Setup.JudgeModel,
 		Outcome:         outcome,
 		PassCount:       o.Digest.Succeeded,
@@ -536,6 +578,9 @@ func cloneRunSummary(summary RunSummary) RunSummary {
 		skill := *summary.Skill
 		summary.Skill = &skill
 	}
+	summary.Skills = slices.Clone(summary.Skills)
+	summary.TaskIDs = slices.Clone(summary.TaskIDs)
+	summary.TaskStatuses = slices.Clone(summary.TaskStatuses)
 	summary.AICredits = cloneFloat64(summary.AICredits)
 	summary.WeightedScore = cloneFloat64(summary.WeightedScore)
 	if summary.ModelUsage != nil {

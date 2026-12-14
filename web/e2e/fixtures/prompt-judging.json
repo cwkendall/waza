@@ -2,6 +2,13 @@
   "id": "run-001",
   "spec": "evidence-judge",
   "model": "actor-model",
+  "engine": "copilot-sdk",
+  "taskIds": [
+    "report-task"
+  ],
+  "taskStatuses": [
+    "error"
+  ],
   "judgeModel": "judge-model",
   "outcome": "failed",
   "passCount": 0,

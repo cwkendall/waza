@@ -3,6 +3,12 @@
     "id": "recorded",
     "spec": "representative",
     "model": "gpt-5",
+    "taskIds": [
+      "task-00"
+    ],
+    "taskStatuses": [
+      "passed"
+    ],
     "judgeModel": "judge-model",
     "outcome": "passed",
     "passCount": 1,
