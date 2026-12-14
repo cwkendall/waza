@@ -403,10 +403,13 @@ See [Quick Start](../../quick-start/) for offline validation before credentials.
 The `v0.42.4` tag carries `0.42.4` in `version.txt` and `extension.yaml`,
 unlike the historical v0.40.1 tags. The previous verified `v0.41.0` tag resolves
 to `d537bf00d4d442a1935ceba2fbc664b9ccb497b2`.
-The Makefile defaults to `VERSION=0.0.0-dev`; pass `VERSION=0.42.4`
-for this source build. Official release binaries use the tag version injected
-with linker flags. This local version label does not verify asset publication
-or extension/registry availability.
+Current source builds default to the upstream `v*` tag, commit distance/hash and
+dirty state followed by `-dev`, for example `0.42.4-26-g21df0e99-dirty-dev`.
+Without tags they use `version.txt` and the Git revision (`unknown` without Git).
+Explicit `VERSION` overrides remain unchanged; pass `VERSION=0.42.4` for this
+source build. Official release binaries use the tag version injected with linker
+flags. This local version label does not verify asset publication or
+extension/registry availability.
 
 Scenario evals now support deterministic finite MCP/CLI fault sequences and
 report configured dependency modes. These fixtures test agent behavior, not
