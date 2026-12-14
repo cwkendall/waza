@@ -16,6 +16,8 @@ var newRunEngine = func(cfg models.Config) (execution.AgentEngine, error) {
 			NewCopilotClient:    newCopilotClientFn,
 			SanitizeEnvironment: cfg.Sandbox != nil && cfg.Sandbox.Enabled,
 		}).Build(), nil
+	case "amp":
+		return execution.NewAmpEngine(cfg.ModelID), nil
 	default:
 		return nil, fmt.Errorf("unknown engine type: %s", cfg.EngineType)
 	}

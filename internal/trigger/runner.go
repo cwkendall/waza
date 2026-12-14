@@ -270,6 +270,7 @@ func (r *Runner) testTrigger(ctx context.Context, prompt string) (*execution.Exe
 		SkipWorkspaceCapture:     spec.Config.WorkspaceCapture == "none",
 		WorkspaceCapturePrecheck: spec.Config.WorkspaceCapturePrecheck,
 	})
+	r.finishTrial(ctx, resp)
 	// Engines may report failure in the response with a nil Go error; such a
 	// probe observed nothing and must not be classified as (non-)invocation.
 	// Expected early cancellation on skill invocation reports Success.
@@ -316,6 +317,15 @@ func triggerSkillDirs(spec *models.EvalSpec, specDir string) (effectiveSkillDirs
 		requestSkillPaths = append([]string{specDir}, skillPaths...)
 	}
 	return effectiveSkillDirs, requestSkillPaths
+}
+
+// finishTrial lets an engine that implements execution.TrialFinisher, such as
+// AmpEngine, release the session a trigger prompt started. Each prompt is a
+// one-turn trial.
+func (r *Runner) finishTrial(ctx context.Context, resp *execution.ExecutionResponse) {
+	if finisher, ok := r.engine.(execution.TrialFinisher); ok && resp != nil && resp.SessionID != "" {
+		finisher.FinishTrial(ctx, resp.SessionID)
+	}
 }
 
 // loadFixtureDir recursively walks a fixture directory and returns all files

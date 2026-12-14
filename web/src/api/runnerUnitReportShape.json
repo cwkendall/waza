@@ -602,6 +602,11 @@
           "omitempty": true
         },
         {
+          "name": "start_retries",
+          "type": "int64",
+          "omitempty": true
+        },
+        {
           "name": "tool_policy_mode",
           "type": "string",
           "omitempty": true

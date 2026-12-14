@@ -93,9 +93,10 @@ type ExecutionRequest struct {
 	SessionID    string
 	WorkspaceDir string // Reuse an existing workspace directory (for follow-up prompts)
 	SkillName    string
-	// RequiredSkills names explicitly intended skill dependencies that must
-	// remain available alongside SkillName in sandboxed sessions. Omitted when
-	// empty, like Sandbox, to preserve frozen pre-sandbox request bytes.
+	// RequiredSkills lists the eval's config.required_skills: skill
+	// dependencies that must remain available alongside SkillName. Sandboxed
+	// Copilot sessions grant them read access and AmpEngine stages them. Omitted
+	// when empty, like Sandbox, to preserve frozen pre-sandbox request bytes.
 	RequiredSkills []string `json:"RequiredSkills,omitempty"`
 
 	// TaskName and TaskDescription carry test-case metadata so mock engines can
@@ -225,7 +226,10 @@ type ExecutionResponse struct {
 	AdditionalInfrastructureFailure bool `json:"-"`
 	JudgeFiles                      *models.JudgeFileCapture
 	SessionID                       string // Copilot session ID
-	Usage                           *models.UsageStats
+	// StartRetries counts relaunches of a first turn that failed before any
+	// session existed (currently AmpEngine only). Omitted when zero.
+	StartRetries int `json:"StartRetries,omitempty"`
+	Usage        *models.UsageStats
 	// UsageIsCumulative distinguishes a session snapshot from per-execution
 	// usage. Engines that report per-turn usage leave this false.
 	UsageIsCumulative bool
@@ -289,6 +293,12 @@ func (r *ExecutionResponse) CaptureFailure() error {
 // call counts after the final agent turn has completed.
 type CommandMockFinalizer interface {
 	FinalizeCommandMocks(workspace string) ([]models.CommandInvocation, error)
+}
+
+// TrialFinisher is implemented by engines that release a trial's agent session
+// once its final turn is done, inside the trial rather than at Shutdown.
+type TrialFinisher interface {
+	FinishTrial(ctx context.Context, sessionID string)
 }
 
 // ExtractMessages gets all non-empty assistant messages from events.
