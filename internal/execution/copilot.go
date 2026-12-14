@@ -2415,37 +2415,37 @@ func sessionSandboxConfiguration(workspaceDir string, readonlyDirs []string, con
 	}
 
 	return &rpc.SessionUpdateOptionsParams{
-		Permissions: &rpc.SessionUpdatePermissionOptions{
-			Sandbox: &rpc.SandboxConfig{
-				Enabled:                    true,
-				AddCurrentWorkingDirectory: copilot.Bool(false),
-				AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
-				Auth: &rpc.SandboxConfigAuth{
-					Gh:  copilot.Bool(config.GHAuth),
-					Git: copilot.Bool(config.GitAuth),
-				},
-				UserPolicy: &rpc.SandboxConfigUserPolicy{
-					Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
-						DeniedPaths:    deniedTempDirs,
-						ReadonlyPaths:  readonlyPaths,
-						ReadwritePaths: readwritePaths,
+			Permissions: &rpc.SessionUpdatePermissionOptions{
+				Sandbox: &rpc.SandboxConfig{
+					Enabled:                    true,
+					AddCurrentWorkingDirectory: copilot.Bool(false),
+					AllowDevToolAccess:         copilot.Bool(config.AllowDevToolCaches),
+					Auth: &rpc.SandboxConfigAuth{
+						Gh:  copilot.Bool(config.GHAuth),
+						Git: copilot.Bool(config.GitAuth),
 					},
-					Network: &rpc.SandboxConfigUserPolicyNetwork{
-						AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
-						AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
+					UserPolicy: &rpc.SandboxConfigUserPolicy{
+						Filesystem: &rpc.SandboxConfigUserPolicyFilesystem{
+							DeniedPaths:    deniedTempDirs,
+							ReadonlyPaths:  readonlyPaths,
+							ReadwritePaths: readwritePaths,
+						},
+						Network: &rpc.SandboxConfigUserPolicyNetwork{
+							AllowLocalNetwork: copilot.Bool(config.AllowLocalNetwork),
+							AllowOutbound:     copilot.Bool(config.AllowOutboundNetwork),
+						},
+						Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
 					},
-					Seatbelt: &rpc.SandboxConfigUserPolicySeatbelt{KeychainAccess: copilot.Bool(false)},
 				},
 			},
-		},
-	}, &rpc.PermissionsConfigureParams{
-		Paths: &rpc.PermissionPathsConfig{
-			AdditionalDirectories: additionalDirectories,
-			WorkspacePath:         &workspaceDir,
-			IncludeTempDirectory:  copilot.Bool(false),
-			Unrestricted:          copilot.Bool(false),
-		},
-	}, nil
+		}, &rpc.PermissionsConfigureParams{
+			Paths: &rpc.PermissionPathsConfig{
+				AdditionalDirectories: additionalDirectories,
+				WorkspacePath:         &workspaceDir,
+				IncludeTempDirectory:  copilot.Bool(false),
+				Unrestricted:          copilot.Bool(false),
+			},
+		}, nil
 }
 
 // streamingPtr converts the caller's bool Streaming field into the *bool the
